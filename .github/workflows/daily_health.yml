@@ -1,13 +1,10 @@
 name: Daily Health Check
 
 on:
-  schedule:
-    # 05:00 UTC (07:00 MESZ) — GitHub-Actions Scheduled-Crons haben oft
-    # 15-90 Min Delay, so landet die Mail meist bis 08:30 MESZ im Postfach.
-    # Liegt nach Nightly (21:05 UTC Vortag) und vor US-Boerseneroeffnung,
-    # damit morgens klar ist ob Daten frisch sind.
-    - cron: '0 5 * * *'
-  workflow_dispatch:  # Manueller Trigger fuer Test-Mails
+  # Kein Zeitplan mehr (2026-12-02): der Check laeuft als sa-daily-health.timer um 05:00 UTC auf dem VPS.
+  # GitHub startete `0 5 * * *` zuletzt erst 13:51-23:25 UTC und erzeugte damit Fehlalarme (Intraday-Zeilen,
+  # laufender Options-Lauf). Dieser Workflow bleibt Notausloeser fuer eine Test-Mail.
+  workflow_dispatch:
 
 jobs:
   health:

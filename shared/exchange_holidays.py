@@ -619,6 +619,35 @@ def tdom_tdoy_fuer_ticker(ticker: str, daten) -> list[tuple[int, int]]:
     return [(n.tdom, n.tdoy) for n in handelstag_nummern(daten, get_exchange_for_holidays(ticker))]
 
 
+# Börsen, deren Schließungstage belegt genug sind, um Kurszeilen danach zu verwerfen. Bewusst nur NYSE
+# (belegt ab 1971): andere Kalender sind teils Stellvertreter (Oslo → Stockholm), dort würde der Filter
+# echte Sitzungen löschen.
+GESCHLOSSENE_TAGE_VERWERFEN = frozenset({"NYSE"})
+# Nur im belegten Bereich verwerfen: vor 1971 ist der NYSE-Regelkalender ungeprüft (1960 Presidents Day,
+# Wahltage bis 1968) und würde echte Sitzungen löschen.
+GESCHLOSSENE_TAGE_AB = date(1971, 1, 1)
+
+
+def schliessungstage_im_download(ticker: str, daten) -> list[str]:
+    """ISO-Daten aus `daten`, an denen die Börse des Tickers geschlossen war (nur Börsen aus
+    GESCHLOSSENE_TAGE_VERWERFEN, sonst leer).
+
+    Anlass (2026-12-01): der Intraday-Lauf schrieb an NYSE-Feiertagen für Futures und ^VIX eine Zeile aus
+    Yahoos Teilbalken. Yahoo legt diese Sitzung danach in den Folgetag zusammen; die Feiertagszeile blieb
+    stehen, und ihre Bewegung zählte doppelt (NG=F 26.11. +9,6 % und 27.11. +6,6 % gegen den 25.11.).
+    """
+    from shared.symbols import get_exchange_for_holidays
+    e = boerse_normalisieren(get_exchange_for_holidays(ticker))
+    if e not in GESCHLOSSENE_TAGE_VERWERFEN:
+        return []
+    raus = []
+    for x in daten:
+        d = _als_datum(x)
+        if d >= GESCHLOSSENE_TAGE_AB and not is_trading_day(d, e):
+            raus.append(d.isoformat())
+    return raus
+
+
 # ── Selbsttest ─────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":

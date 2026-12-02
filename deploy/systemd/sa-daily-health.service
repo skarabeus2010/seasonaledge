@@ -1,0 +1,21 @@
+# SeasonAlpha — Daily Health Check (ausgeloest von sa-daily-health.timer), Admin-Mail mit Ampel.
+#
+# Ersetzt den Zeitplan in .github/workflows/daily_health.yml. GitHub startete den Cron `0 5 * * *`
+# Ende November 2026 erst 13:51, 13:56, 16:31 und 23:25 UTC. Mittags standen Intraday-Zeilen in der DB
+# (Stress-Score-Fehlalarm 24.11.), um 23:25 lief gerade der Options-Lauf (Fehlalarm „1 Session hinter“
+# fuer Skew, IV-Surface und Flow am 01.12.). Um 05:00 UTC sind Nightly und Options-Lauf fertig und die
+# US-Boerse ist zu.
+# Installation/Aktualisierung: deploy/install_timers.sh (laeuft im Deploy).
+
+[Unit]
+Description=SeasonAlpha Daily Health Check (Admin-Mail)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/bash /opt/seasonaledge/deploy/systemd/warte_auf_app.sh
+# Timeout IM Container (systemd beendet bei TimeoutStartSec nur den docker-Client). Exit 1 = Alarm-Mail
+# nicht versendet → Unit rot. Laeuft lesend (Ausnahme im Inventar der Produktionssperre).
+ExecStart=/usr/bin/docker exec seasonalpha-app timeout --kill-after=30s 8m python3 -u scripts/daily_health_check.py
+TimeoutStartSec=12min

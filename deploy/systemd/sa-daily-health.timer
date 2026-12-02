@@ -1,0 +1,14 @@
+[Unit]
+Description=SeasonAlpha Daily Health Check taeglich um 05:00 UTC
+
+[Timer]
+# 05:00 UTC: nach Nightly (20:45/21:45 UTC) und Options-Lauf (23:00 UTC, ~30 min), vor dem Daily
+# Briefing (07:30 Berlin) und vor der US-Eroeffnung — keine Intraday-Zeile der laufenden Session.
+OnCalendar=*-*-* 05:00:00 UTC
+AccuracySec=1min
+# Verpasste Termine (Server aus) nachholen: der Check liest nur und mailt einmal.
+Persistent=true
+Unit=sa-daily-health.service
+
+[Install]
+WantedBy=timers.target

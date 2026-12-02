@@ -80,6 +80,13 @@ def refresh_ticker_data(tickers: list[str], years_back: int = 20, quick_mode: bo
                 app_logger.error(f"nightly_refresh: {ticker} — keine Daten")
                 continue
 
+            # Geschlossene NYSE-Tage VOR preprocess (also vor log_return) verwerfen: Yahoo führt für ^VIX an
+            # US-Feiertagen eine Tagesbar, die sonst als Zeile geschrieben wird (2026-12-01, wie Intraday).
+            from shared.exchange_holidays import schliessungstage_im_download
+            _zu = set(schliessungstage_im_download(ticker, [_i.strftime("%Y-%m-%d") for _i in raw_df.index]))
+            if _zu:
+                raw_df = raw_df[[_i.strftime("%Y-%m-%d") not in _zu for _i in raw_df.index]]
+
             df = preprocess(raw_df)
             if df is None or df.empty:
                 ticker_fehler.append(f"{ticker}: Vorverarbeitung leer")

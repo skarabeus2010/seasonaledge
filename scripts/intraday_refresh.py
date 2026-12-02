@@ -126,6 +126,14 @@ def refresh_tickers(tickers, group_name, dry_run=False):
                 errors.append(ticker)
                 print(f"    [{i:2d}/{len(tickers)}] {ticker} — FEHLER: leerer Download")
                 continue
+            # Geschlossene Börsentage VOR der Rendite verwerfen: an NYSE-Feiertagen liefert Yahoo tagsüber
+            # einen Teilbalken (Futures, ^VIX), der später in den Folgetag wandert — als eigene Zeile zählte
+            # seine Bewegung doppelt (NG=F 26.11.2026). Danach rechnet der Folgetag gegen die Vorsitzung.
+            from shared.exchange_holidays import schliessungstage_im_download
+            _zu = set(schliessungstage_im_download(ticker, [_i.strftime("%Y-%m-%d") for _i in df.index]))
+            if _zu:
+                df = df[[_i.strftime("%Y-%m-%d") not in _zu for _i in df.index]].copy()
+                print(f"    [{i:2d}/{len(tickers)}] {ticker} — Börse geschlossen, verworfen: {sorted(_zu)}")
             # log_return berechnen (ln(close_t / close_{t-1}))
             df["log_return"] = np.log(df["Close"] / df["Close"].shift(1))
 
