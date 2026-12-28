@@ -95,6 +95,66 @@ def _fetch_yahoo(ticker: str, params: dict, timeout: int) -> dict | None:
     return None
 
 
+# Einzelne Yahoo-Kerzen sind komplett falsch (EURUSD 08.12.2008: 1,49 statt 1,29). Ihre Eröffnung wäre der Schluss des
+# Vortags; ersetzt wird sie durch den EZB-Referenzkurs des Vortags (14:15 Uhr MEZ, Kreuzkurse gerechnet).
+# {Ticker: {Datum der falschen Kerze: (Datum des ersetzten Schlusses, EZB-Kurs)}}
+DEVISEN_ERSATZ = {
+    "EURUSD=X": {"2008-01-08": ("2008-01-07", 1.4723), "2008-02-08": ("2008-02-07", 1.4569),
+                 "2008-09-08": ("2008-09-05", 1.4247), "2008-10-08": ("2008-10-07", 1.3632),
+                 "2008-12-08": ("2008-12-05", 1.2665)},
+    "USDJPY=X": {"2008-04-08": ("2008-04-07", 102.6764), "2008-10-08": ("2008-10-07", 102.3401),
+                 "2008-12-08": ("2008-12-05", 92.3095)},
+    "AUDUSD=X": {"2022-10-10": ("2022-10-07", 0.6418)},
+    "USDCAD=X": {"2021-01-01": ("2020-12-31", 1.2740)},
+}
+_YAHOO_ALIAS = {"JPY=X": "USDJPY=X", "CAD=X": "USDCAD=X", "CHF=X": "USDCHF=X"}   # Yahoo kürzt USD-Paare in `meta.symbol`
+
+
+def _devisen_ersatz(df: pd.DataFrame, symbol: str) -> pd.DataFrame:
+    """Falsche Kerzen aus DEVISEN_ERSATZ: Eröffnung ersetzen, davon über 2 % entfernte Hoch/Tief verwerfen."""
+    for tag, (_, kurs) in DEVISEN_ERSATZ.get(_YAHOO_ALIAS.get(symbol, symbol), {}).items():
+        for i in df.index[df.index.normalize() == pd.Timestamp(tag)]:
+            df.loc[i, "Open"] = kurs
+            for spalte in ("High", "Low"):
+                if abs(df.loc[i, spalte] / kurs - 1) > 0.02:
+                    df.loc[i, spalte] = kurs
+    return df
+
+
+def _devisen_tage(df: pd.DataFrame, meta: dict) -> pd.DataFrame:
+    """Tageskerzen von Devisen richtigstellen: Londoner Datum, nur Mo–Fr, echter Schlusskurs.
+
+    1. Datum: Yahoo stempelt Devisenkerzen mit 0 Uhr Londoner Zeit, in UTC also während der Sommerzeit am Vortag.
+    2. Wochenende: dort steht nur ein vorläufiger Stand, der später in den Montag eingeht.
+    3. Schluss: seit etwa 2009 trägt eine fertige Kerze als `close` den Eröffnungskurs desselben Tages (EURCHF
+       15.01.2015: close 1,2008 bei Tief 0,8643). Der echte Schluss ist die Eröffnung der nächsten Kerze. Bis 2008
+       sind beide gleich, die Regel gilt deshalb für alle Jahre. Gegen die EZB-Kurse geprüft (2026-12-28).
+       Nur die laufende Kerze (Zeitstempel ≠ 0 Uhr) trägt einen echten letzten Kurs. Eine fertige letzte Kerze ohne
+       Nachfolger hat keinen bekannten Schluss und entfällt.
+    Freitags enthält der Schluss damit auch die Bewegung bis Montag 0 Uhr; Hoch/Tief werden auf ihn erweitert.
+    """
+    zone = meta.get("exchangeTimezoneName")
+    if not zone:
+        raise ValueError(f"{meta.get('symbol')}: Devisen ohne Zeitzone, Datum unbekannt")
+    df = df.copy()
+    df.index = df.index.tz_localize("UTC").tz_convert(zone).tz_localize(None)
+    df.index.name = "Date"
+    df = df[df.index.day_of_week < 5]
+    df = df[~df.index.normalize().duplicated(keep="last")].copy()
+    if df.empty:
+        return df
+    df = _devisen_ersatz(df, str(meta.get("symbol")))
+    laufend = df.index[-1] != df.index[-1].normalize()
+    letzter = df["Close"].iloc[-1]
+    df["Close"] = df["Open"].shift(-1)
+    if laufend:
+        df.iloc[-1, df.columns.get_loc("Close")] = letzter
+    df = df[df["Close"] > 0].copy()
+    df["High"] = df[["High", "Close"]].max(axis=1)
+    df["Low"] = df[["Low", "Close"]].min(axis=1)
+    return df
+
+
 def _parse_yahoo_response(data: dict) -> pd.DataFrame:
     """Parst Yahoo Finance JSON zu sauberem DataFrame."""
     result     = data["chart"]["result"][0]
@@ -139,6 +199,9 @@ def _parse_yahoo_response(data: dict) -> pd.DataFrame:
         df[col] = pd.to_numeric(df[col], errors="coerce")
     df["Volume"] = pd.to_numeric(df["Volume"], errors="coerce").fillna(0).astype(int)
 
+    meta = result.get("meta") or {}
+    if meta.get("instrumentType") == "CURRENCY" and meta.get("dataGranularity") == "1d":
+        df = _devisen_tage(df, meta)
     return df
 
 

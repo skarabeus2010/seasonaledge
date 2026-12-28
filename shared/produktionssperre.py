@@ -312,6 +312,7 @@ PFLICHT = {
     "backfill_ohlc.py": "OHLC",
     "fix_ohlc_adjustment.py": "OHLC",
     "repair_kopierte_zeilen.py": "OHLC + log_return kopierter Zeilen (einmalige Reparatur 2026-10)",
+    "devisen_datum_plan.py": "Kurse + Tagesnummern der Devisen (einmalige Reparatur 2026-12)",
     "full_scanner_run.py": "Saison-Score + scanner_results",
     # Beide bestimmen die Session über den Börsenkalender (letzte_session, sitzung_info für
     # Halbtage) und stempeln ihre Ausgaben damit — seit v66.20 ist das Kalendermethode.

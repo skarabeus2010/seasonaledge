@@ -1,0 +1,232 @@
+"""Wächter: Devisenkerzen mit Londoner Datum, nur Mo–Fr, echtem Schluss; andere Instrumente bleiben unverändert.
+
+Prüft den echten Parser `shared.yahoo_downloader._parse_yahoo_response` an nachgebauten Yahoo-Antworten und den
+Reparaturplan `scripts/devisen_datum_plan.plane`. Danach Mutationen des Parsers: jede muss auffallen.
+Aufruf: python3 scripts/verify_devisen_datum.py
+"""
+import datetime as dt
+import math
+import pathlib
+import sys
+import types
+
+WURZEL = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(WURZEL))
+sys.path.insert(0, str(WURZEL / "scripts"))
+QUELLE = (WURZEL / "shared" / "yahoo_downloader.py").read_text(encoding="utf-8")   # Zeilenenden vereinheitlicht
+
+UTC = dt.timezone.utc
+
+
+def _parser(quelle: str):
+    """Modul aus Quelltext laden; streamlit fehlt im Gate und wird nur als Dekorator gebraucht."""
+    if "streamlit" not in sys.modules:
+        st = types.ModuleType("streamlit")
+        st.cache_data = lambda *a, **k: (lambda f: f)
+        sys.modules["streamlit"] = st
+    m = types.ModuleType("yd_probe")
+    exec(compile(quelle, "yahoo_downloader.py", "exec"), m.__dict__)
+    return m._parse_yahoo_response
+
+
+def antwort(kerzen, art="CURRENCY", zone="Europe/London", koernung="1d", symbol="X"):
+    """kerzen: [(UTC-Zeitpunkt, Eröffnung[, Schluss])]; ohne Schluss wie bei Yahoo: close = open."""
+    o = [k[1] for k in kerzen]
+    c = [k[2] if len(k) > 2 else k[1] for k in kerzen]
+    meta = {"symbol": symbol, "instrumentType": art, "dataGranularity": koernung}
+    if zone:
+        meta["exchangeTimezoneName"] = zone
+    return {"chart": {"result": [{"meta": meta, "timestamp": [int(k[0].timestamp()) for k in kerzen], "indicators": {
+        "quote": [{"open": o, "high": [max(x) for x in zip(o, c)], "low": [min(x) for x in zip(o, c)], "close": c,
+                   "volume": [0] * len(o)}]}}]}}
+
+
+def u(*a):
+    return dt.datetime(*a, tzinfo=UTC)
+
+
+def pruefe(parse) -> list[str]:
+    f = []
+
+    def soll(name, kerzen, erwartet, **kw):
+        try:
+            df = parse(antwort(kerzen, **kw))
+            ist = [(i.strftime("%Y-%m-%d"), float(c)) for i, c in zip(df.index, df["Close"])]
+        except Exception as e:  # noqa: BLE001
+            ist = f"{type(e).__name__}"
+        if ist != erwartet:
+            f.append(f"{name}: {ist} statt {erwartet}")
+
+    # Sommer 2026: Mo 6.7. bis Fr 10.7. = 23 Uhr UTC am Vortag; Schluss = nächste Eröffnung, letzte Kerze läuft
+    soll("Sommerwoche", [(u(2026, 7, 5 + i, 23), 1.0 + i) for i in range(4)] + [(u(2026, 7, 10, 20, 45), 5.0, 5.5)],
+         [("2026-07-06", 2.0), ("2026-07-07", 3.0), ("2026-07-08", 4.0), ("2026-07-09", 5.0), ("2026-07-10", 5.5)])
+    soll("Winterwoche", [(u(2026, 12, 7 + i), 1.0 + i) for i in range(4)] + [(u(2026, 12, 11, 21, 45), 5.0, 5.5)],
+         [("2026-12-07", 2.0), ("2026-12-08", 3.0), ("2026-12-09", 4.0), ("2026-12-10", 5.0), ("2026-12-11", 5.5)])
+    # Umstellung 29.3.2026 und 25.10.2026: Freitag davor, Montag danach
+    soll("Beginn Sommerzeit", [(u(2026, 3, 27), 1.0), (u(2026, 3, 29, 23), 2.0), (u(2026, 3, 30, 23), 3.0)],
+         [("2026-03-27", 2.0), ("2026-03-30", 3.0)])
+    soll("Ende Sommerzeit", [(u(2026, 10, 22, 23), 1.0), (u(2026, 10, 26), 2.0), (u(2026, 10, 27), 3.0)],
+         [("2026-10-23", 2.0), ("2026-10-26", 3.0)])
+    soll("fertige letzte Kerze entfällt", [(u(2026, 12, 23), 1.0), (u(2026, 12, 24), 2.0)], [("2026-12-23", 2.0)])
+    # Franken-Schock 15.01.2015: Yahoo-Schluss 1,2008 = Eröffnung; echter Schluss 0,9940
+    soll("Franken-Schock", [(u(2015, 1, 14), 1.2008), (u(2015, 1, 15), 1.2008), (u(2015, 1, 16), 0.9940), (u(2015, 1, 19), 0.9926)],
+         [("2015-01-14", 1.2008), ("2015-01-15", 0.9940), ("2015-01-16", 0.9926)])
+    # 2004: Schluss war echt und gleich der nächsten Eröffnung
+    soll("Altbestand", [(u(2004, 1, 5), 1.0, 1.5), (u(2004, 1, 6), 1.5, 1.7), (u(2004, 1, 7), 1.7, 1.8)],
+         [("2004-01-05", 1.5), ("2004-01-06", 1.7)])
+    # Falsche Kerze 08.12.2008: Schluss des 05.12. = EZB-Kurs; Yahoo nennt USDJPY `JPY=X`
+    soll("EZB-Ersatz", [(u(2008, 12, 5), 1.2777, 1.2717), (u(2008, 12, 8), 1.4899, 1.4918), (u(2008, 12, 9), 1.2914, 1.2926)],
+         [("2008-12-05", 1.2665), ("2008-12-08", 1.2914)], symbol="EURUSD=X")
+    soll("EZB-Ersatz unter Yahoo-Kürzel", [(u(2008, 12, 5), 92.44), (u(2008, 12, 8), 110.09), (u(2008, 12, 9), 92.98)],
+         [("2008-12-05", 92.3095), ("2008-12-08", 92.98)], symbol="JPY=X")
+    soll("Sonntagabend verworfen", [(u(2026, 12, 25, 21), 1.0, 1.1), (u(2026, 12, 27, 22, 3), 2.0)], [("2026-12-25", 1.1)])
+    soll("Samstag verworfen", [(u(2026, 12, 18, 21), 1.0, 1.1), (u(2026, 12, 19, 22), 2.0)], [("2026-12-18", 1.1)])
+    soll("zwei Stände eines Tages", [(u(2026, 7, 5, 23), 1.0), (u(2026, 7, 6, 14), 1.0, 2.0)], [("2026-07-06", 2.0)])
+    soll("ohne Zeitzone", [(u(2026, 7, 5, 23), 1.0)], "ValueError", zone=None)
+    try:
+        d = parse(antwort([(u(2015, 1, 15), 1.2), (u(2015, 1, 16), 0.9), (u(2015, 1, 19), 1.0)]))
+        if list(d["Low"]) != [0.9, 0.9] or list(d["High"]) != [1.2, 1.0]:
+            f.append("Hoch/Tief umschließen den Schluss nicht")
+        d = parse(antwort([(u(2008, 12, 5), 1.2777), (u(2008, 12, 8), 1.4899), (u(2008, 12, 9), 1.2914)], symbol="EURUSD=X"))
+        if list(d["High"]) != [1.2777, 1.2914] or list(d["Low"]) != [1.2665, 1.2665]:
+            f.append("falsches Hoch/Tief der ersetzten Kerze bleibt")
+    except Exception as e:  # noqa: BLE001
+        f.append(f"Hoch/Tief: {type(e).__name__}")
+    # Unverändert: Krypto am Wochenende, Aktie, Wochenkerzen
+    soll("Krypto Wochenende", [(u(2026, 7, 4), 1.0), (u(2026, 7, 5), 2.0)], [("2026-07-04", 1.0), ("2026-07-05", 2.0)],
+         art="CRYPTOCURRENCY", zone="UTC")
+    soll("Aktie", [(u(2026, 7, 6, 13, 30), 1.0)], [("2026-07-06", 1.0)], art="EQUITY", zone="America/New_York")
+    soll("Aktie ohne Zeitzone", [(u(2026, 7, 6, 13, 30), 1.0)], [("2026-07-06", 1.0)], art="EQUITY", zone=None)
+    soll("Devisen Wochenkerze", [(u(2026, 7, 5, 23), 1.0)], [("2026-07-05", 1.0)], koernung="1wk")
+    return f
+
+
+def pruefe_plan() -> list[str]:
+    from devisen_datum_plan import plane
+    f = []
+    ln = math.log
+    # DB im alten Zustand: Sommerwoche verschoben, Freitagsrest, Winter-Sonntag, ein Tag nur in der DB (25.12.)
+    db = [{"date": d, "open": c, "high": c, "low": c, "close": c, "volume": 0, "log_return": r, "tdom": 1, "tdoy": 1}
+          for d, c, r in [("2026-07-05", 1.0, None), ("2026-07-06", 1.1, 0), ("2026-07-07", 1.2, 0), ("2026-07-08", 1.3, 0),
+                          ("2026-07-09", 1.4, 0), ("2026-07-10", 1.39, 0), ("2026-12-24", 1.5, 0), ("2026-12-25", 1.6, 0),
+                          ("2026-12-27", 1.65, 0), ("2026-12-28", 1.7, 0)]]
+    y = {f"2026-07-{6 + i:02d}": dict(open=c, high=c, low=c, close=c, volume=0) for i, c in enumerate([1.0, 1.1, 1.2, 1.3, 1.4])}
+    for d, c in (("2026-12-24", 1.5), ("2026-12-28", 1.7)):
+        y[d] = dict(open=c, high=c, low=c, close=c, volume=0)
+    p = plane("EURUSD=X", db, y, bis="2026-12-28")
+    ziel = {z["date"]: z for z in p["ziel"]}
+    erw = ["2026-07-06", "2026-07-07", "2026-07-08", "2026-07-09", "2026-07-10", "2026-12-24", "2026-12-25", "2026-12-28"]
+    if sorted(ziel) != erw:
+        f.append(f"Plan: Tage {sorted(ziel)}")
+    if p["loeschen"] != ["2026-07-05", "2026-12-27"]:
+        f.append(f"Plan: löschen {p['loeschen']}")
+    if ziel.get("2026-07-10", {}).get("close") != 1.4:
+        f.append("Plan: Freitag nicht durch die echte Kerze ersetzt")
+    if abs(sum(ziel[d]["log_return"] for d in erw[1:]) - ln(1.7 / 1.0)) > 1e-7:
+        f.append("Plan: Renditen summieren nicht zum Kursverhältnis")
+    if p["nur_db"] != ["2026-12-25"]:
+        f.append(f"Plan: nur DB {p['nur_db']}")
+    # Verschobene Zeile an einem Wochentag, den Yahoo nicht führt: löschen, nicht behalten
+    y2 = {"2026-07-06": y["2026-07-06"], "2026-07-08": dict(open=1.2, high=1.2, low=1.2, close=1.2, volume=0)}
+    p2 = plane("EURUSD=X", db[:3], y2, bis="2026-07-08")
+    if "2026-07-07" not in p2["loeschen"]:
+        f.append(f"Plan: verschobene Wochentagszeile behalten {p2}")
+    # Laufender Tag bleibt außerhalb des Plans
+    p3 = plane("EURUSD=X", db, y, bis="2026-12-24")
+    if any(z["date"] > "2026-12-24" for z in p3["ziel"]) or any(d > "2026-12-24" for d in p3["loeschen"]):
+        f.append("Plan: Zeilen nach dem Stichtag angefasst")
+    return f
+
+
+def pruefe_schreiben() -> list[str]:
+    """Schreiben, Abbruch bei fremder Änderung, Wiederaufnahme und Rückweg gegen eine Tabelle im Speicher."""
+    import contextlib
+    import copy
+    import io
+    from devisen_datum_plan import FELDER, uebertrage
+    f = []
+    zeile = lambda d, c: {"date": d, **{k: None for k in FELDER}, "close": c, "source": "yahoo"}  # noqa: E731
+    alt = [zeile("2026-07-05", 1.0), zeile("2026-07-06", 1.1), zeile("2026-07-07", 1.2)]
+    ziel = [zeile("2026-07-06", 1.15), zeile("2026-07-07", 1.2), zeile("2026-07-08", 1.3)]
+    plan = [{"ticker": "A", "ab": "2026-07-06", "bis": "2026-07-09", "alt": alt, "ziel": ziel}]
+    plan.append({**copy.deepcopy(plan[0]), "ticker": "B"})
+
+    def lauf(tab, von="alt", nach="ziel", kaputt=False):
+        n = []
+
+        def upsert(zz):
+            n.append(len(zz))
+            for z in zz:
+                tab[z["ticker"]][z["date"]] = {k: v for k, v in z.items() if k != "ticker"}
+                if kaputt:
+                    tab[z["ticker"]][z["date"]]["close"] = 9
+
+        def loesche(t, tage):
+            n.append(len(tage))
+            for d in tage:
+                del tab[t][d]
+        with contextlib.redirect_stdout(io.StringIO()):
+            return uebertrage(plan, von, nach, lambda t: copy.deepcopy(list(tab[t].values())), upsert, loesche), n
+
+    def tabelle():
+        rest = [zeile("2026-07-01", 7), zeile("2026-07-10", 8)]   # außerhalb des Plans
+        return {t: {z["date"]: copy.deepcopy(z) for z in alt + rest} for t in "AB"}
+
+    def ist(tab, s):
+        soll = {z["date"]: z for z in s + [zeile("2026-07-01", 7), zeile("2026-07-10", 8)]}
+        return all(tab[t] == soll for t in "AB")
+    tab = tabelle()
+    if lauf(tab)[0] or not ist(tab, ziel):
+        f.append("Schreiben: Ziel nicht erreicht")
+    if lauf(tab) != ([], []):
+        f.append("Schreiben: Wiederholung schreibt erneut")
+    if lauf(tab, "ziel", "alt")[0] or not ist(tab, alt):
+        f.append("Rückweg: Bestand nicht wiederhergestellt")
+    tab["A"]["2026-07-06"]["close"] = 1.15     # halb geschrieben: Wiederaufnahme
+    if lauf(tab)[0] or not ist(tab, ziel):
+        f.append("Schreiben: Wiederaufnahme scheitert")
+    tab = tabelle()
+    tab["B"]["2026-07-07"]["close"] = 5.0      # fremde Änderung am ZWEITEN Ticker: auch der erste bleibt unberührt
+    vorher = copy.deepcopy(tab)
+    fehler, n = lauf(tab)
+    if not fehler or n or tab != vorher:
+        f.append("Schreiben: trotz fremder Änderung geschrieben")
+    if not lauf(tabelle(), kaputt=True)[0]:
+        f.append("Schreiben: Rücklesen meldet falschen Wert nicht")
+    return f
+
+
+MUTATIONEN = [
+    ("Ersatzkurs greift nicht", '            df.loc[i, "Open"] = kurs\n', ''),
+    ("Yahoo-Kürzel unbekannt", '_YAHOO_ALIAS.get(symbol, symbol)', 'symbol'),
+    ("falsches Hoch bleibt", 'if abs(df.loc[i, spalte] / kurs - 1) > 0.02:', 'if False:'),
+    ("bleibt in UTC", '.tz_convert(zone)', ''),
+    ("Wochenende bleibt", 'df.index.day_of_week < 5', 'df.index.day_of_week < 7'),
+    ("Samstag bleibt", 'df.index.day_of_week < 5', 'df.index.day_of_week < 6'),
+    ("erster Stand gewinnt", 'normalize().duplicated(keep="last")', 'normalize().duplicated(keep="first")'),
+    ("Schluss = Eröffnung", 'df["Close"] = df["Open"].shift(-1)', 'df["Close"] = df["Open"]'),
+    ("laufende Kerze entfällt", '    if laufend:\n', '    if False:\n'),
+    ("letzte Kerze gilt immer als laufend", 'laufend = df.index[-1] != df.index[-1].normalize()', 'laufend = True'),
+    ("Hoch nicht erweitert", 'df[["High", "Close"]].max(axis=1)', 'df["High"]'),
+    ("Tief nicht erweitert", 'df[["Low", "Close"]].min(axis=1)', 'df["Low"]'),
+    ("gilt für alle Instrumente", 'meta.get("instrumentType") == "CURRENCY" and ', ''),
+    ("gilt für Wochenkerzen", ' and meta.get("dataGranularity") == "1d"', ''),
+    ("Zeitzone fehlt still", 'raise ValueError(f"{meta.get(\'symbol\')}: Devisen ohne', 'return df  # ValueError(f"{meta.get(\'symbol\')}: Devisen ohne'),
+]
+
+
+def main() -> int:
+    fehler = pruefe(_parser(QUELLE)) + pruefe_plan() + pruefe_schreiben()
+    for name, alt, neu in MUTATIONEN:
+        if QUELLE.count(alt) != 1:
+            fehler.append(f"Mutation {name}: Anker {QUELLE.count(alt)}× gefunden")
+        elif not pruefe(_parser(QUELLE.replace(alt, neu))):
+            fehler.append(f"Mutation unbemerkt: {name}")
+    for x in fehler:
+        print("FEHL", x)
+    print(f"verify_devisen_datum: {'DURCHGEFALLEN' if fehler else 'BESTANDEN'} (18 Parserfälle, Plan, Schreiben, {len(MUTATIONEN)} Mutationen)")
+    return 1 if fehler else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
