@@ -299,6 +299,20 @@ Bei Fehlern: `docker logs seasonalpha-app --tail 50` · `docker exec -it seasona
 
 ## TODO
 
+### 🔴 NÄCHSTER SCHRITT — Codex-Review der Änderungen vom 28.12.2026 (KEINE FREIGABE, nichts davon behoben)
+Berichte: [Devisen A1–A12](docs/review_prompts/2026-12-28_devisen_code_antwort.md), [Sitzungslücke + Health B1–B8](docs/review_prompts/2026-12-28_sitzungsluecke_health_code_antwort.md) (Prompts daneben). Befunde am Code und lesend an den Echtdaten gegengeprüft. **Behebung vom Nutzer noch nicht freigegeben.** Reihenfolge: Punkte 1–6 + Tests → Codex Runde 2 → ganzes Gate → Deploy → Probelauf der Devisenzeilen → DB-Schreiben nur nach eigener Freigabe.
+- [ ] **1. Devisen, Yahoo lässt einen Tag aus (A1/B4, aus v66.34):** `_parse_yahoo_response` verwirft Zeilen ohne `Close` VOR `_devisen_tage`, dort nimmt `Open.shift(-1)` dann die Eröffnung eines späteren Tages als Schluss. Lösung: Eröffnung vor dem `dropna` sichern, nur dem direkt vorhergehenden FOREX-Handelstag zuordnen, sonst den Bestand bzw. die Eröffnung der DB-Zeile nehmen.
+- [ ] **1b. Historie nachreparieren (DB-Write, Nutzerfreigabe nötig):** 42 Schlüsse weichen > 10 Bp ab, 10 davon > 100 Bp (alle 1996–2008, max. 2,15 % EURUSD 11.08.2008); auch der 24.12.2026 liegt bei sieben Paaren 10–15 Bp daneben. Die Gesamtrendite stimmt, nur die Verteilung auf zwei Tage nicht. Betroffene Tage = Vortage der 140 `nur_db`-Zeilen im Plan `/app/logs/reparatur/devisen_datum_plan_20261228_final.json` (Server); Schreibweg `scripts/devisen_datum_plan.py`.
+- [ ] **2. Fehlende Sitzung ohne gespeicherte Rendite (B7, aus v66.33):** `sitzungsluecke.bereinige` prüft 15 Zeilen, geschrieben werden 7 Tage → eine NULL-Rendite außerhalb des Schreibfensters blockiert den Kurs-Upsert des Tickers. Nur Lücken bewerten, deren Folgezeile geschrieben wird. Seit 01.12. keine NULL-Rendite, also nicht akut.
+- [ ] **3. Devisen High/Low (A9):** Open in max/min aufnehmen (266 Zeilen verletzt, vor der Reparatur 1 628).
+- [ ] **4. Sonntags-Audit überschreibt (B3/A8, älter) — möglichst vor So 03.01.2027 05:00 UTC:** `db_completeness.yml` läuft mit `--fix`; `backfill_new_ticker` und `backfill_log_return` überschreiben bereinigte Renditen und die Kennzeichnung `source = ezb`, `backfill_log_return` rechnet bei gemischter Kursbasis falsch. Ungeprüft: ob das schon passiert ist.
+- [ ] **5. Nachgetragene Tage (B1/A11, älter):** Nightly-Phase C + D und `fix_missing_days` fügen einen Tag ein, ohne die Folgerendite aufzuteilen → Doppelzählung; im Nightly-Fenster heilt es meist in der Folgenacht, ältere Lücken bleiben falsch.
+- [ ] **6. Health-Check (B6, älter):** Kursdatum in der Zukunft oder an einem Feiertag gilt als aktuell → Prüfung nach dem Muster `_session_frische`.
+- [ ] **Tests (B8/A12):** Gegenbeispiele von Codex übernehmen — innere Lücken, echtes `preprocess`, mehrere Läufe nacheinander auf demselben Bestand, Health-Verbraucher mit fester Uhr.
+- [ ] **Später / klein:** Tag erscheint erst nach > 7 Tagen wieder (B2/A2); TDOM/TDOY-Statistiken nutzen die unbereinigte Kursfolge (B5, → Kalender-Umstellung); erste Intraday-Zeile mit neuem Kurs und alter Rendite, Nightly heilt es (A6); Freitagskurs der Devisen bis Montag vorläufig, ohne Kennzeichnung (A7); Schutzprüfung der Yahoo-Metadaten (A10).
+- **Kein Handlungsbedarf (gegengeprüft):** A3 Übergangsrendite 28.12. (max. 1,08 Bp Rundung), A4 paralleler Stundenlauf (Bestand nach der Reparatur deckungsgleich), A5 gelöschte Winter-Wochentage (0 Fälle).
+- [ ] **Beobachten:** Nightly 28.12. 21:45 UTC (erster mit neuem Code), Health-Mail 29.12., keine neuen Devisen-Wochenendzeilen, `sa-nginx-reload.timer` Mo 04.01.2027 04:30 Berlin.
+
 ### History → [docs/CHANGELOG.md](docs/CHANGELOG.md)
 
 Meilensteine (KW15-KW24), abgeschlossene Aufgaben & Lessons Learned stehen im Changelog. (ML-Stilllegung vollständig abgeschlossen — `DROP TABLE ml_forecasts` erledigt 2026-06-16.)
