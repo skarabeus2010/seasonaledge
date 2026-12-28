@@ -21,3 +21,5 @@ docker-compose.yml
 seo/output/
 .vscode/
 .idea/
+# Sicherungskopien von Server-Dateien (docker-compose.override.yml.vor-…) nicht ins Image
+*.vor-*
