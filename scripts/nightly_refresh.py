@@ -12,7 +12,7 @@ import sys
 import os
 import pathlib
 import time
-from datetime import date
+from datetime import date, timedelta
 
 if __name__ != "__main__":   # Produktionssperre auch beim Import (shared/produktionssperre.py)
     from shared.produktionssperre import modul_sperre
@@ -100,9 +100,10 @@ def refresh_ticker_data(tickers: list[str], years_back: int = 20, quick_mode: bo
                 _cutoff = (date.today() - __import__('datetime').timedelta(days=7)).strftime("%Y-%m-%d")
                 # Sitzung fehlt bei Yahoo, steht aber in `prices` (^STOXX50E 24.12.2026): Rendite der nächsten Zeile
                 # bereinigen. 15 Zeilen, damit auch die Lücke vor der ersten geschriebenen Zeile sichtbar ist.
+                # Bewertet werden nur Lücken vor Zeilen, die unten geschrieben werden (Codex B7).
                 from shared.sitzungsluecke import bereinige
                 _recent = df.tail(15).copy()
-                _ab = bereinige(ticker, _recent)
+                _ab = bereinige(ticker, _recent, relevant=lambda _t: _t >= _cutoff)
                 if _ab:
                     app_logger.warning(f"nightly_refresh: {ticker} — Sitzung fehlt im Download, Rendite bereinigt: {sorted(_ab)}")
                 _recent = _recent[_recent.index >= _cutoff]
@@ -218,6 +219,36 @@ def heartbeat():
         # Fallback: Mindestens der SELECT oben war ein API-Call
         app_logger.info(f"nightly_refresh: Heartbeat write failed ({e}), SELECT sent")
         print(f"Heartbeat: SELECT sent (write failed: {e})")
+
+
+def fuelle_fehlende_renditen(tickers: list[str]) -> dict:
+    """Phase D: fehlende log_return der letzten 14 Tage füllen, je Ticker (kein Scan über die ganze Tabelle).
+
+    Eine Regel für alle Nachträge (shared.sitzungsluecke.nachtrag): trägt die Folgezeile noch die Mehrtagesrendite
+    (Phase C hat den Tag eben erst eingefügt), wird sie aufgeteilt. Früher bekam nur der neue Tag seine Rendite,
+    seine Bewegung zählte doppelt (Codex B1). Gerechnet wird mit den Schlüssen EINES frischen Downloads.
+    Rückgabe {"null": n, "gefuellt": n, "fehler": [...], "ungeklaert": [...]}.
+    """
+    from shared.sitzungsluecke import fuelle_null_renditen, lade_frisch
+    from shared.supabase_client import get_client
+
+    client = get_client()
+    cutoff = (date.today() - timedelta(days=14)).strftime("%Y-%m-%d")
+    erg = {"null": 0, "gefuellt": 0, "fehler": [], "ungeklaert": []}
+    for ticker in tickers:
+        try:
+            null_rows = (client.table("prices").select("date").eq("ticker", ticker).gte("date", cutoff)
+                         .is_("log_return", "null").order("date").execute().data) or []
+            erg["null"] += len(null_rows)
+            if null_rows:
+                e = fuelle_null_renditen(ticker, lambda t=ticker: lade_frisch(t, "1mo"), null_rows[0]["date"], client)
+                erg["gefuellt"] += e["gefuellt"]
+                if e["aufgeteilt"]:
+                    print(f"Backfill log_return: {ticker} Folgerendite aufgeteilt {e['aufgeteilt']}")
+                erg["ungeklaert"] += [f"{ticker} {t}" for t in e["ungeklaert"]]
+        except Exception as qe:  # noqa: BLE001
+            erg["fehler"].append(f"{ticker}: {str(qe)[:80]}")  # einzelner Ticker → weiter, aber gezählt
+    return erg
 
 
 def health_check(tickers: list[str]) -> dict:
@@ -431,51 +462,23 @@ def main():
     backfill_fixed = 0
     backfill_null_total = 0
     backfill_fehler: list[str] = []   # bis 2026-11-15 mit `pass` verschluckt → „keine NULL-Rows ✓“ ohne Prüfung
+    backfill_ungeklaert: list[str] = []   # NULL-Rendite, deren Folgezeile zu keiner Lesart passt (Kursbasis)
     try:
-        import math
-        from shared.supabase_client import get_client as _get_client_bf
-
-        _bf_client = _get_client_bf()
-        _bf_cutoff = (date.today() - __import__('datetime').timedelta(days=14)).strftime("%Y-%m-%d")
-
-        for _bf_ticker in tickers:
-            try:
-                _null_rows = (_bf_client.table("prices")
-                              .select("date,close")
-                              .eq("ticker", _bf_ticker)
-                              .gte("date", _bf_cutoff)
-                              .is_("log_return", "null")
-                              .order("date")
-                              .execute().data)
-
-                backfill_null_total += len(_null_rows)
-                for _bf_row in _null_rows:
-                    try:
-                        _prev = (_bf_client.table("prices")
-                                 .select("close")
-                                 .eq("ticker", _bf_ticker)
-                                 .lt("date", _bf_row["date"])
-                                 .order("date", desc=True)
-                                 .limit(1)
-                                 .execute().data)
-                        if _prev and _prev[0]["close"] and _prev[0]["close"] > 0:
-                            _lr = math.log(_bf_row["close"] / _prev[0]["close"])
-                            (_bf_client.table("prices")
-                             .update({"log_return": round(_lr, 8)})
-                             .eq("ticker", _bf_ticker)
-                             .eq("date", _bf_row["date"])
-                             .execute())
-                            backfill_fixed += 1
-                    except Exception as _ue:  # noqa: BLE001
-                        backfill_fehler.append(f"{_bf_ticker} {_bf_row['date']}: {str(_ue)[:80]}")
-            except Exception as _qe:  # noqa: BLE001
-                backfill_fehler.append(f"{_bf_ticker}: {str(_qe)[:80]}")  # einzelner Ticker → weiter, aber gezählt
+        _bf = fuelle_fehlende_renditen(tickers)
+        backfill_null_total, backfill_fixed = _bf["null"], _bf["gefuellt"]
+        backfill_fehler, backfill_ungeklaert = _bf["fehler"], _bf["ungeklaert"]
 
         if backfill_fehler:
             print(f"Backfill log_return: {len(backfill_fehler)} Fehler, z. B. {backfill_fehler[0]}")
             _FEHLGESCHLAGEN.append(f"Backfill log_return ({len(backfill_fehler)} Fehler, z. B. {backfill_fehler[0]})")
+        elif backfill_ungeklaert:
+            print(f"Backfill log_return: {len(backfill_ungeklaert)} ungeklärt, z. B. {backfill_ungeklaert[0]}")
+            _FEHLGESCHLAGEN.append(f"Backfill log_return ({len(backfill_ungeklaert)} NULL-Renditen ungeklärt, "
+                                   f"z. B. {backfill_ungeklaert[0]})")
         elif backfill_fixed:
             print(f"Backfill log_return: {backfill_fixed}/{backfill_null_total} gefixt")
+        elif backfill_null_total:
+            print(f"Backfill log_return: {backfill_null_total} NULL-Rows ohne Vorgänger (erste Zeile eines Tickers)")
         else:
             print("Backfill log_return: keine NULL-Rows ✓")
 

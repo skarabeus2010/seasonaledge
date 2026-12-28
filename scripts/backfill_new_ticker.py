@@ -108,7 +108,23 @@ def backfill_ticker(ticker: str) -> dict:
         schon_da = vorhandene_daten(ticker)
     except Exception as e:
         return {"ok": False, "error": f"TDOM/TDOY bzw. Bestand nicht ermittelbar: {e}"}
-    print(f"  {len(schon_da)} Zeilen schon vorhanden — deren TDOM/TDOY bleiben unverändert")
+    print(f"  {len(schon_da)} Zeilen schon vorhanden — deren TDOM/TDOY, Rendite und Quelle bleiben unverändert")
+
+    # Renditen (Codex B3/A8, 2026-12-28). Bestandszeilen behalten Rendite und Quelle: ein Voll-Backfill über einen
+    # vorhandenen Ticker (check_db_completeness --fix bei stehendem Ticker) überschrieb sonst bereinigte Renditen
+    # und die Kennzeichnung `ezb`. Neue Zeilen am Ende: Rendite aus dem Download, bereinigt um Sitzungen, die nur
+    # in der Datenbank stehen. Neue Zeilen VOR einer Bestandszeile gehen ohne Rendite raus und werden danach nach
+    # der Nachtragsregel gefüllt (die Folgezeile trägt noch die Mehrtagesrendite).
+    letzter_bestand = max(schon_da) if schon_da else ""
+    innen = [d for d in iso_daten if d not in schon_da and d < letzter_bestand]
+    if schon_da:
+        try:
+            from shared.sitzungsluecke import bereinige
+            _ab = bereinige(ticker, df, relevant=lambda t: t > letzter_bestand)
+            if _ab:
+                print(f"  Sitzung fehlt im Download, Rendite bereinigt: {sorted(_ab)}")
+        except Exception as e:
+            return {"ok": False, "error": f"Renditen an Lücken nicht bestimmbar: {e}"}
 
     # 6. Records bauen
     records = []
@@ -123,8 +139,9 @@ def backfill_ticker(ticker: str) -> dict:
             "ticker": ticker,
             "date": ds,
             "close": round(float(close_val), 4),
-            "source": "yahoo",
         }
+        if ds not in schon_da:
+            rec["source"] = "yahoo"
         for col in ["Open", "High", "Low"]:
             if col in row.index and pd.notna(row[col]):
                 rec[col.lower()] = round(float(row[col]), 4)
@@ -133,7 +150,7 @@ def backfill_ticker(ticker: str) -> dict:
                 rec["volume"] = int(row["Volume"])
             except (ValueError, OverflowError):
                 pass
-        if "log_return" in row.index and pd.notna(row["log_return"]):
+        if ds > letzter_bestand and "log_return" in row.index and pd.notna(row["log_return"]):
             rec["log_return"] = round(float(row["log_return"]), 8)
         if ds not in schon_da:
             # auch 0 (geschlossener Tag vor der ersten Sitzung der Periode) — früher nur Werte > 0
@@ -157,6 +174,19 @@ def backfill_ticker(ticker: str) -> dict:
             total_written += getattr(e, "geschrieben", 0)   # bestätigter Teil vor dem Fehler (UpsertTeilfehler)
             fehler.append(f"Chunk {i}: {str(e)[:120]}")
             print(f"  ! Upsert-Fehler (Chunk {i}): {e}")
+
+    # Nicht nur nach neuen Zeilen dieses Laufs: bricht ein Lauf zwischen Einfügen und Füllen ab, sind die Zeilen beim
+    # nächsten Lauf Bestand, und die offene Rendite bliebe unbemerkt (Codex R3-2). Ohne offene Rendite kostet das
+    # nur das Lesen der Renditen.
+    if schon_da and not fehler:
+        try:
+            from shared.sitzungsluecke import fuelle_null_renditen, schluesse
+            _erg = fuelle_null_renditen(ticker, schluesse(df))
+            print(f"  ✓ {_erg['gefuellt']} Renditen nachgetragener Tage gefüllt, aufgeteilt: {_erg['aufgeteilt'][:10]}")
+            if _erg["ungeklaert"]:
+                fehler.append(f"Rendite ungeklärt: {_erg['ungeklaert'][:5]}")
+        except Exception as e:
+            fehler.append(f"Renditen nachgetragener Tage: {str(e)[:120]}")
 
     if fehler:
         # Früher ok=True trotz gescheiterter Chunks (Codex R7: abgelehnter Upsert → ok=True, rows=0).

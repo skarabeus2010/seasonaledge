@@ -197,11 +197,14 @@ def block_haupt():
     import scripts.nightly_refresh as nr
     import scripts.daily_health_check as h
     echt_run = subprocess.run
-    echt = {"cal": nr.refresh_calendar, "td": nr.refresh_ticker_data, "hb": nr.heartbeat}
+    echt = {"cal": nr.refresh_calendar, "td": nr.refresh_ticker_data, "hb": nr.heartbeat,
+            "bf": nr.fuelle_fehlende_renditen}
 
     def lauf(phase_j_rc=0, kalender_kaputt=False, saison_kaputt=False, backfill_kaputt=False, log_kaputt=False,
-             phase_k_rc=0):
+             phase_k_rc=0, backfill_ungeklaert=False):
         nr._FEHLGESCHLAGEN.clear()
+        nr.fuelle_fehlende_renditen = (lambda t: {"null": 1, "gefuellt": 0, "fehler": [], "ungeklaert": ["SPY 2026-12-22"]}) \
+            if backfill_ungeklaert else echt["bf"]
         ZUSTAND.update(insert=[], kaputt_backfill=backfill_kaputt, kaputt_log=log_kaputt)
 
         def kal():
@@ -266,10 +269,15 @@ def block_haupt():
         pruefe("Haupt Backfill-Abfrage scheitert → Exit 1 + PHASE",
                rc == 1 and any("Backfill" in p for p in phasen(log)), f"Exit {rc} {phasen(log)}")
 
+        rc, fg, log, st = lauf(backfill_ungeklaert=True)
+        pruefe("Haupt Phase D meldet eine ungeklärte Rendite → Exit 1 + PHASE",
+               rc == 1 and any("Backfill" in p and "ungeklärt" in p for p in phasen(log)), f"Exit {rc} {phasen(log)}")
+
         rc, fg, log, st = lauf(log_kaputt=True)
         pruefe("Haupt refresh_log scheitert → Exit 1", rc == 1 and "refresh_log" in fg, f"Exit {rc} {fg}")
     finally:
         nr.refresh_calendar, nr.refresh_ticker_data, nr.heartbeat = echt["cal"], echt["td"], echt["hb"]
+        nr.fuelle_fehlende_renditen = echt["bf"]
 
 
 # ── [Cache] + [Ticker] ────────────────────────────────────────────────────────────────────────────────────────────

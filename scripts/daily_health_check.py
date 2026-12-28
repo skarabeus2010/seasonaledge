@@ -95,6 +95,52 @@ def _sitzungen_hinterher(letzte: date, bis: date) -> int:
     return sum(is_trading_day(letzte + timedelta(days=i), "NYSE") for i in range(1, (bis - letzte).days + 1))
 
 
+def bewerte_kursstand(letzte: date, now_utc: datetime, laufende_sitzung: bool, gelb_bis: int = 1) -> tuple[str, str]:
+    """(Status, Text) für den Stand `letzte` einer täglichen NYSE-Reihe (SPY-Kurse, Stress-Score).
+
+    Ein Datum an einem geschlossenen Tag oder nach der letzten möglichen Sitzung ist ein kaputter Stempel und rot.
+    Früher galt jedes Datum ≥ gestern als aktuell: ein Stand in der Zukunft oder an einem Feiertag verdeckte einen
+    Ausfall (Codex B6, 2026-12-28). `laufende_sitzung`: die Reihe trägt tagsüber schon die Zeile von heute
+    (Intraday-Kurse, frühester Lauf 13:30 UTC = 08:30 New York im Winter); der Stress-Score nicht.
+    Nach einem belegten Halbtag (13:00 New York) ist der Stand von heute ab dessen Schluss zulässig (Codex R2-4).
+    """
+    from datetime import time as _zeit
+    from zoneinfo import ZoneInfo
+    from shared.exchange_holidays import is_trading_day, letzte_session
+    iso = letzte.isoformat()
+    if not is_trading_day(letzte, "NYSE"):
+        return "red", f"{iso} ist kein NYSE-Handelstag — Datumsstempel prüfen"
+    grenze = letzte_session("NYSE", now_utc, puffer_min=0)
+    ny = now_utc.astimezone(ZoneInfo("America/New_York"))
+    if is_trading_day(ny.date(), "NYSE"):
+        from shared.sitzungen import sitzung_info
+        info = sitzung_info(ny.date(), "NYSE")
+        frueh = _zeit(8, 30) if laufende_sitzung else None
+        if info.get("halbtag") and info.get("schlusszeit"):
+            schluss = _zeit.fromisoformat(info["schlusszeit"])
+            frueh = min(frueh, schluss) if frueh else schluss
+        if frueh is not None and ny.time() >= frueh:
+            grenze = max(grenze, ny.date())
+    if letzte > grenze:
+        return "red", f"{iso} liegt nach der letzten möglichen Sitzung {grenze} — Datumsstempel prüfen"
+    alter = _sitzungen_hinterher(letzte, now_utc.date() - timedelta(days=1))
+    if alter == 0:
+        return "green", f"Aktuell bis {iso}"
+    if alter <= gelb_bis:
+        return "yellow", f"{iso} ({alter} Sitzung{'en' if alter > 1 else ''} hinterher)"
+    return "red", f"{iso} ({alter} Sitzungen hinterher)"
+
+
+def kursstand_spy(letzte: date, now_utc: datetime) -> tuple[str, str]:
+    """SPY-Kurse: tagsüber trägt die Reihe schon die Zeile von heute."""
+    return bewerte_kursstand(letzte, now_utc, True, PRICES_MAX_AGE_SITZUNGEN)
+
+
+def kursstand_stress(letzte: date, now_utc: datetime) -> tuple[str, str]:
+    """Stress-Score: ein Wert je abgeschlossener Sitzung."""
+    return bewerte_kursstand(letzte, now_utc, False, 1)
+
+
 def _status(ok: bool, warn: bool = False) -> str:
     if ok:
         return "green"
@@ -349,16 +395,7 @@ def collect_health_data() -> dict:
         else:
             last_date_str = rows[0]["date"]
             last_d = datetime.strptime(last_date_str, "%Y-%m-%d").date()
-            alter = _sitzungen_hinterher(last_d, yesterday_utc)
-
-            if alter == 0:
-                status, detail = "green", f"Aktuell bis {last_date_str}"
-            elif alter <= PRICES_MAX_AGE_SITZUNGEN:
-                status = "yellow"
-                detail = f"{last_date_str} ({alter} Sitzung hinterher)"
-            else:
-                status = "red"
-                detail = f"{last_date_str} ({alter} Sitzungen hinterher)"
+            status, detail = kursstand_spy(last_d, now_utc)
             checks.append({
                 "name": "prices: SPY",
                 "status": status,
@@ -863,7 +900,6 @@ def collect_health_data() -> dict:
             # Ob der Lauf aktuell ist, entscheidet getrennt das Alter in NYSE-Sitzungen.
             neu = stress_score.stress_bis(daten, closes, last_date_str) if letzte else {}
             last_d = datetime.strptime(last_date_str, "%Y-%m-%d").date() if letzte else None
-            alter = _sitzungen_hinterher(last_d, yesterday_utc) if last_d is not None else 0
             if not letzte:
                 status, detail = "red", "Lauf ohne Zeilen"
             elif (last_date_str != neu.get("date") or neu.get("score") is None
@@ -872,12 +908,10 @@ def collect_health_data() -> dict:
                 status = "red"
                 detail = (f"Gespeicherter Wert {last_date_str} weicht von der Nachrechnung ab "
                           f"(nachgerechnet für {neu.get('date')}) — Lauf prüfen")
-            elif alter == 0:
-                status, detail = "green", f"Aktuell bis {last_date_str}, nachgerechnet gleich"
-            elif alter <= 1:
-                status, detail = "yellow", f"{last_date_str} ({alter} Sitzung hinterher)"
             else:
-                status, detail = "red", f"{last_date_str} ({alter} Sitzungen hinterher)"
+                status, detail = kursstand_stress(last_d, now_utc)
+                if status == "green":
+                    detail += ", nachgerechnet gleich"
             checks.append({"name": _name6, "status": status, "detail": detail, "value": last_date_str})
             downgrade(status)
     except Exception as e:

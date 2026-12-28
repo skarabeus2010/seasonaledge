@@ -136,8 +136,8 @@ def download_and_fill(ticker, missing_dates, dry_run=False):
                 rec[col.lower()] = round(float(row[col]), 4)
         if "Volume" in row and pd.notna(row["Volume"]):
             rec["volume"] = int(row["Volume"])
-        # log_return
-        rec["log_return"] = None  # Wird beim nächsten preprocess() berechnet
+        # log_return bleibt leer und wird unten nach der gemeinsamen Regel gefüllt (shared.sitzungsluecke.nachtrag)
+        rec["log_return"] = None
 
         records.append(rec)
 
@@ -161,9 +161,42 @@ def download_and_fill(ticker, missing_dates, dry_run=False):
                 geschrieben += getattr(e, "geschrieben", 0)   # bestätigter Teil vor dem Fehler (UpsertTeilfehler)
                 FEHLER.append(f"{ticker}: Batch {i} {str(e)[:100]}")
                 print(f"    ⚠ Batch-Fehler bei {ticker}: {e}")
+        # Rendite der neuen Tage UND der Folgezeile: die trägt noch die Mehrtagesrendite über die Lücke. Früher
+        # blieb sie stehen, und die Bewegung des nachgetragenen Tages zählte doppelt (Codex B1/A11, 2026-12-28).
+        if geschrieben:
+            try:
+                from shared.sitzungsluecke import fuelle_null_renditen, schluesse
+                # Kurse aus DIESEM Download (eine Kursbasis), nicht aus den gespeicherten Schlüssen (Codex R2-1)
+                erg = fuelle_null_renditen(ticker, schluesse(df), min(r["date"] for r in records))
+                if erg["aufgeteilt"]:
+                    print(f"    Folgerendite aufgeteilt: {erg['aufgeteilt']}")
+                if erg["ungeklaert"]:
+                    FEHLER.append(f"{ticker}: Rendite ungeklärt für {erg['ungeklaert'][:5]}")
+            except Exception as e:  # noqa: BLE001
+                FEHLER.append(f"{ticker}: Renditen nach dem Nachtrag {str(e)[:100]}")
         return geschrieben
 
     return 0   # Yahoo hatte keinen der fehlenden Tage
+
+
+def fuelle_offene_renditen(client, ticker, von, bis) -> int:
+    """Renditen, die im Zeitraum fehlen, obwohl die Zeile da ist, z. B. nach einem abgebrochenen Nachtrag. Ohne das
+    meldete ein Wiederholungslauf „OK“, weil er nur fehlende Datumszeilen sucht (Codex R3-2).
+    Ungeklärtes und Fehler landen in FEHLER."""
+    try:
+        offen = (client.table("prices").select("date").eq("ticker", ticker)
+                 .gte("date", von.isoformat()).lte("date", bis.isoformat())
+                 .is_("log_return", "null").order("date").execute().data) or []
+        if not offen:
+            return 0
+        from shared.sitzungsluecke import fuelle_null_renditen, lade_frisch
+        erg = fuelle_null_renditen(ticker, lambda: lade_frisch(ticker, "max"), offen[0]["date"], client)
+        if erg["ungeklaert"]:
+            FEHLER.append(f"{ticker}: Rendite ungeklärt für {erg['ungeklaert'][:5]}")
+        return erg["gefuellt"]
+    except Exception as e:  # noqa: BLE001
+        FEHLER.append(f"{ticker}: offene Renditen {str(e)[:100]}")
+        return 0
 
 
 # Fehler im Schreibweg — machen den Lauf rot (vorher meldete das Skript die vorbereitete Zeilenzahl als
@@ -230,7 +263,9 @@ def main():
         missing = [d for d in expected if d.strftime("%Y-%m-%d") not in db_dates]
 
         if not missing:
-            print(f"  [{i:3d}/{len(tickers)}] {ticker:12s} — ✓ OK ({len(db_dates)} Zeilen, {exchange})")
+            n_r = 0 if dry_run else fuelle_offene_renditen(client, ticker, range_start, range_end)
+            print(f"  [{i:3d}/{len(tickers)}] {ticker:12s} — ✓ OK ({len(db_dates)} Zeilen, {exchange})"
+                  + (f", {n_r} offene Renditen gefüllt" if n_r else ""))
             continue
 
         total_missing += len(missing)
@@ -239,6 +274,8 @@ def main():
         # Nachladen
         filled = download_and_fill(ticker, missing, dry_run)
         total_fixed += filled
+        if not dry_run:
+            fuelle_offene_renditen(client, ticker, range_start, range_end)
 
         status = "geprüft" if dry_run else "nachgeladen"
         print(f"  [{i:3d}/{len(tickers)}] {ticker:12s} — ⚡ {len(missing)} fehlend, {filled} {status} ({exchange})")

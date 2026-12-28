@@ -141,10 +141,14 @@ def vergleiche(kennung: str, ticker: str, records: list[dict], mit_nummern: set[
 
 # ── Stubs ─────────────────────────────────────────────────────────────────────
 
+_RENDITE_SPALTEN = {"ticker", "date", "open", "high", "low", "close", "volume", "log_return"}
+
+
 class Speicher:
     upsert: list[dict] = []                       # jeder gesendete Datensatz, wie gesendet
     anfragen: list[list[str]] = []                # Spaltenliste je Upsert-Anfrage
     update: list[tuple[dict, dict]] = []
+    renditen: list[dict] = []                     # Renditen-Nachtrag (shared.sitzungsluecke.schreibe_renditen)
     db_daten: dict[str, list[dict]] = {}          # ticker → gespeicherte Zeilen
     upsert_fehler = False
     fehler_bei_anfrage: int | None = None         # n-te Upsert-Anfrage (1-basiert) scheitert
@@ -160,7 +164,7 @@ class _Antwort:
 class _Abfrage:
     def __init__(self, tabelle):
         self.t, self.filter, self.sel, self.bereich, self.upd, self.ups = tabelle, {}, None, None, None, None
-        self.gte_, self.lte_ = None, None
+        self.gte_, self.lte_, self.in__, self.lt_ = None, None, None, None
 
     def select(self, sel, *a, **k):
         self.sel = sel
@@ -176,6 +180,14 @@ class _Abfrage:
 
     def lte(self, k, v):
         self.lte_ = v
+        return self
+
+    def in_(self, k, v):
+        self.in__ = (k, set(v))
+        return self
+
+    def lt(self, k, v):
+        self.lt_ = v
         return self
 
     def range(self, a, b):
@@ -195,6 +207,11 @@ class _Abfrage:
 
     def execute(self):
         if self.ups is not None:
+            # Der Renditen-Nachtrag schreibt vorhandene Zeilen unverändert zurück und setzt nur log_return: eigene
+            # Liste, damit die Prüfungen der Kalendernummern weiter genau die Zeilen der Schreiber sehen.
+            if self.t == "prices" and self.ups and all(set(r) == _RENDITE_SPALTEN for r in self.ups):
+                Speicher.renditen += [dict(r) for r in self.ups]
+                return _Antwort([])
             return self._upsert_wie_postgrest()
         if self.upd is not None:
             Speicher.update.append((dict(self.filter), dict(self.upd)))
@@ -206,9 +223,15 @@ class _Abfrage:
             zeilen = [z for z in zeilen if z["date"] >= self.gte_]
         if self.lte_:
             zeilen = [z for z in zeilen if z["date"] <= self.lte_]
+        if self.lt_:
+            zeilen = [z for z in zeilen if z["date"] < self.lt_]
+        if self.in__:
+            zeilen = [z for z in zeilen if z.get(self.in__[0]) in self.in__[1]]
         if self.bereich:
             zeilen = zeilen[self.bereich[0]:self.bereich[1] + 1]
-        return _Antwort([dict(z) for z in zeilen])
+        # Wie die Datenbank: jede angefragte Spalte kommt zurück, ohne Wert als NULL
+        spalten = [c.strip() for c in (self.sel or "*").split(",")]
+        return _Antwort([dict(z) if spalten == ["*"] else {c: z.get(c) for c in spalten} for z in zeilen])
 
     def _upsert_wie_postgrest(self):
         """Spaltenliste = Vereinigung ALLER Schlüssel der Anfrage; fehlende Werte werden NULL
@@ -249,6 +272,7 @@ def stub_supabase():
 
 def zuruecksetzen():
     Speicher.upsert, Speicher.anfragen, Speicher.update, Speicher.db_daten = [], [], [], {}
+    Speicher.renditen = []
     Speicher.upsert_fehler, Speicher.fehler_bei_anfrage, Speicher.update_treffer = False, None, 1
     Speicher.fehler_wenn = None
 
@@ -448,7 +472,12 @@ def block_lueckenfueller() -> None:
     def lauf(upsert_fehler=False):
         zuruecksetzen()
         stub_supabase()
-        Speicher.db_daten["SAP.DE"] = [{"date": d} for d in tage if d not in fehlend]
+        # Bestand wie in der Datenbank: Schluss je Tag, und die Zeile nach der Lücke trägt die Mehrtagesrendite
+        kurs = dict(zip(tage, kursframe(tage)["Close"]))
+        da = [d for d in tage if d not in fehlend]
+        Speicher.db_daten["SAP.DE"] = [{"date": d, "close": float(kurs[d]),
+                                        "log_return": float(np.log(kurs[d] / kurs[v])) if v else None}
+                                       for v, d in zip([None] + da, da)]
         Speicher.upsert_fehler = upsert_fehler
         yd = types.ModuleType("shared.yahoo_downloader")
         yd.download_data = lambda ticker, period="1mo": kursframe(tage)
@@ -470,6 +499,12 @@ def block_lueckenfueller() -> None:
     rc = lauf()
     vergleiche("Lückenfüller Kalendernummern", "SAP.DE", Speicher.upsert, set(fehlend), soll_daten=fehlend)
     pruefe("Lückenfüller Exit 0", rc == 0, f"Exit {rc}")
+    # Renditen der zwei neuen Tage UND die gekürzte Folgezeile (shared.sitzungsluecke.nachtrag): Summe wie vorher
+    upd = {r["date"]: r["log_return"] for r in Speicher.renditen}
+    kurs = dict(zip(tage, kursframe(tage)["Close"]))
+    pruefe("Lückenfüller teilt die Folgerendite auf", sorted(upd) == [tage[5], tage[6], tage[7]]
+           and abs(sum(upd.values()) - float(np.log(kurs[tage[7]] / kurs[tage[4]]))) < 5e-6
+           and abs(upd[tage[7]] - float(np.log(kurs[tage[7]] / kurs[tage[6]]))) < 5e-6, f"{upd}")   # Kurse auf 4 Stellen gerundet
     rc = lauf(upsert_fehler=True)
     pruefe("Lückenfüller Batchfehler → Exit 1", rc == 1, f"Exit {rc}")
 
@@ -531,7 +566,8 @@ SCHREIBER_MIT_NUMMERN = {"scripts/nightly_refresh.py", "scripts/intraday_refresh
                          "scripts/devisen_datum_plan.py"}   # einmalige Devisen-Reparatur 2026-12
 SCHREIBER_OHNE_NUMMERN = {"scripts/backfill_ohlc.py", "scripts/backfill_log_return.py", "scripts/fix_ohlc_adjustment.py",
                           "scripts/fix_log_returns_may2026.py",   # einmalige log_return-Korrektur ^GDAXI
-                          "scripts/repair_kopierte_zeilen.py"}    # einmalige Reparatur kopierter Zeilen 2026-10
+                          "scripts/repair_kopierte_zeilen.py",    # einmalige Reparatur kopierter Zeilen 2026-10
+                          "shared/sitzungsluecke.py"}             # füllt nur log_return (Nachtragsregel 2026-12-28)
 SCHREIB_MUSTER = re.compile(r"upsert_prices\s*\(|table\(\s*[\"']prices[\"']\s*\)\s*\.\s*(upsert|update|insert)\s*\(")
 
 

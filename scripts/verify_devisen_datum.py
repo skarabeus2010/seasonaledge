@@ -30,14 +30,16 @@ def _parser(quelle: str):
 
 
 def antwort(kerzen, art="CURRENCY", zone="Europe/London", koernung="1d", symbol="X"):
-    """kerzen: [(UTC-Zeitpunkt, Eröffnung[, Schluss])]; ohne Schluss wie bei Yahoo: close = open."""
+    """kerzen: [(UTC-Zeitpunkt, Eröffnung[, Schluss[, Hoch, Tief]])]; ohne Schluss wie bei Yahoo: close = open.
+    `None` steht für einen Wert, den Yahoo nicht liefert."""
     o = [k[1] for k in kerzen]
     c = [k[2] if len(k) > 2 else k[1] for k in kerzen]
+    grenze = lambda k, i, f: k[i] if len(k) > 4 else (f([x for x in k[1:3] if x is not None], default=None))  # noqa: E731
     meta = {"symbol": symbol, "instrumentType": art, "dataGranularity": koernung}
     if zone:
         meta["exchangeTimezoneName"] = zone
     return {"chart": {"result": [{"meta": meta, "timestamp": [int(k[0].timestamp()) for k in kerzen], "indicators": {
-        "quote": [{"open": o, "high": [max(x) for x in zip(o, c)], "low": [min(x) for x in zip(o, c)], "close": c,
+        "quote": [{"open": o, "high": [grenze(k, 3, max) for k in kerzen], "low": [grenze(k, 4, min) for k in kerzen], "close": c,
                    "volume": [0] * len(o)}]}}]}}
 
 
@@ -83,6 +85,27 @@ def pruefe(parse) -> list[str]:
     soll("Samstag verworfen", [(u(2026, 12, 18, 21), 1.0, 1.1), (u(2026, 12, 19, 22), 2.0)], [("2026-12-18", 1.1)])
     soll("zwei Stände eines Tages", [(u(2026, 7, 5, 23), 1.0), (u(2026, 7, 6, 14), 1.0, 2.0)], [("2026-07-06", 2.0)])
     soll("ohne Zeitzone", [(u(2026, 7, 5, 23), 1.0)], "ValueError", zone=None)
+    # Lücken (Codex A1, 2026-12-28): Schluss nur aus der Eröffnung des direkt folgenden Handelstags
+    fr, mo, di, mi, do = (u(2026, 12, t) for t in (4, 7, 8, 9, 10))
+    soll("Kerze ohne Schluss: Eröffnung zählt", [(fr, .99), (mo, 1.0), (di, 1.01, None), (mi, 1.03), (do, 1.05)],
+         [("2026-12-04", 1.0), ("2026-12-07", 1.01), ("2026-12-08", 1.03), ("2026-12-09", 1.05)])
+    soll("Kerze fehlt: Vortag ohne Schluss entfällt", [(fr, .99), (mo, 1.0), (mi, 1.03), (do, 1.05)],
+         [("2026-12-04", 1.0), ("2026-12-09", 1.05)])
+    soll("Eröffnung fehlt: Vortag entfällt", [(fr, .99), (mo, 1.0), (di, None, 1.02), (mi, 1.03), (do, 1.05)],
+         [("2026-12-04", 1.0), ("2026-12-08", 1.03), ("2026-12-09", 1.05)])
+    soll("Freitag vor fehlendem Montag entfällt", [(fr, .99), (di, 1.01), (mi, 1.03)], [("2026-12-08", 1.03)])
+    soll("laufende Kerze ohne Kurs entfällt", [(mo, 1.0), (u(2026, 12, 8, 14), 1.01, None)], [("2026-12-07", 1.01)])
+    # Zwei Stände eines Tages: die Eröffnung der 0-Uhr-Kerze bleibt der Schluss des Vortags
+    soll("späterer Stand ohne Eröffnung", [(fr, .99), (mo, 1.02), (u(2026, 12, 7, 14), None, 1.04)],
+         [("2026-12-04", 1.02), ("2026-12-07", 1.04)])
+    soll("späterer Stand mit anderer Eröffnung", [(fr, .99), (mo, 1.02), (u(2026, 12, 7, 14), 1.03, 1.04)],
+         [("2026-12-04", 1.02), ("2026-12-07", 1.04)])
+    soll("späterer Stand mit niedrigerer Eröffnung", [(fr, .99), (mo, 1.03), (u(2026, 12, 7, 14), 1.02, 1.04)],
+         [("2026-12-04", 1.03), ("2026-12-07", 1.04)])
+    # Codex R2-3: ein letzter Stand ohne Kurs verdrängt den gültigen Intraday-Kurs nicht
+    soll("letzter Stand ohne Kurs: der Stand davor gilt",
+         [(fr, .99), (mo, 1.02), (u(2026, 12, 7, 12), 1.02, 1.04), (u(2026, 12, 7, 14), None, None)],
+         [("2026-12-04", 1.02), ("2026-12-07", 1.04)])
     try:
         d = parse(antwort([(u(2015, 1, 15), 1.2), (u(2015, 1, 16), 0.9), (u(2015, 1, 19), 1.0)]))
         if list(d["Low"]) != [0.9, 0.9] or list(d["High"]) != [1.2, 1.0]:
@@ -90,6 +113,16 @@ def pruefe(parse) -> list[str]:
         d = parse(antwort([(u(2008, 12, 5), 1.2777), (u(2008, 12, 8), 1.4899), (u(2008, 12, 9), 1.2914)], symbol="EURUSD=X"))
         if list(d["High"]) != [1.2777, 1.2914] or list(d["Low"]) != [1.2665, 1.2665]:
             f.append("falsches Hoch/Tief der ersetzten Kerze bleibt")
+        # Eröffnung liegt über dem Schluss, Hoch/Tief fehlen (Codex A9)
+        d = parse(antwort([(u(2026, 12, 7), 1.02, 1.02, None, None), (u(2026, 12, 8), 1.01)]))
+        if list(d["High"]) != [1.02] or list(d["Low"]) != [1.01]:
+            f.append(f"Hoch/Tief ohne Yahoo-Werte: {list(d['High'])} / {list(d['Low'])}")
+        # Ersetzte Eröffnung 1,2665 unter dem Yahoo-Tief 1,2750 (innerhalb der 2 %)
+        d = parse(antwort([(u(2008, 12, 5), 1.27), (u(2008, 12, 8), 1.28, 1.28, 1.285, 1.275), (u(2008, 12, 9), 1.29)],
+                          symbol="EURUSD=X"))
+        z = d.loc["2008-12-08"]
+        if not (z["Low"] <= min(z["Open"], z["Close"]) and z["High"] >= max(z["Open"], z["Close"])) or z["Low"] != 1.2665:
+            f.append(f"ersetzte Eröffnung außerhalb von Hoch/Tief: {z.to_dict()}")
     except Exception as e:  # noqa: BLE001
         f.append(f"Hoch/Tief: {type(e).__name__}")
     # Unverändert: Krypto am Wochenende, Aktie, Wochenkerzen
@@ -293,11 +326,21 @@ MUTATIONEN = [
     ("Wochenende bleibt", 'df.index.day_of_week < 5', 'df.index.day_of_week < 7'),
     ("Samstag bleibt", 'df.index.day_of_week < 5', 'df.index.day_of_week < 6'),
     ("erster Stand gewinnt", 'normalize().duplicated(keep="last")', 'normalize().duplicated(keep="first")'),
+    ("kleinste statt erster Eröffnung", 'erste = df["Open"].groupby(tag).first()', 'erste = df["Open"].groupby(tag).min()'),
+    ("Stand ohne Kurs verdrängt den gültigen", '    df = df[(hat | ~hat.groupby(tag).transform("any")).to_numpy()]\n', ''),
     ("Schluss = Eröffnung", 'df["Close"] = df["Open"].shift(-1)', 'df["Close"] = df["Open"]'),
     ("laufende Kerze entfällt", '    if laufend:\n', '    if False:\n'),
     ("letzte Kerze gilt immer als laufend", 'laufend = df.index[-1] != df.index[-1].normalize()', 'laufend = True'),
-    ("Hoch nicht erweitert", 'df[["High", "Close"]].max(axis=1)', 'df["High"]'),
-    ("Tief nicht erweitert", 'df[["Low", "Close"]].min(axis=1)', 'df["Low"]'),
+    ("Hoch nicht erweitert", 'df[["High", "Open", "Close"]].max(axis=1)', 'df["High"]'),
+    ("Tief nicht erweitert", 'df[["Low", "Open", "Close"]].min(axis=1)', 'df["Low"]'),
+    ("Hoch ohne Eröffnung", 'df[["High", "Open", "Close"]]', 'df[["High", "Close"]]'),
+    ("Tief ohne Eröffnung", 'df[["Low", "Open", "Close"]]', 'df[["Low", "Close"]]'),
+    ("späterer Kurs rückt nach", '.shift(-1).where(direkt)', '.shift(-1)'),
+    ("Kerzen ohne Schluss vorab verworfen", '    meta = result.get("meta") or {}\n',
+     '    df = df.dropna(subset=["Close"])\n    meta = result.get("meta") or {}\n'),
+    ("spätere Eröffnung gewinnt", '    df["Open"] = erste.reindex(df.index.normalize()).to_numpy()\n', ''),
+    ("Folgetag = nächster Kalendertag",
+     '        while not is_trading_day(tag, "FOREX"):\n            tag += timedelta(days=1)\n', ''),
     ("gilt für alle Instrumente", 'meta.get("instrumentType") == "CURRENCY" and ', ''),
     ("gilt für Wochenkerzen", ' and meta.get("dataGranularity") == "1d"', ''),
     ("Zeitzone fehlt still", 'raise ValueError(f"{meta.get(\'symbol\')}: Devisen ohne', 'return df  # ValueError(f"{meta.get(\'symbol\')}: Devisen ohne'),
@@ -313,7 +356,7 @@ def main() -> int:
             fehler.append(f"Mutation unbemerkt: {name}")
     for x in fehler:
         print("FEHL", x)
-    print(f"verify_devisen_datum: {'DURCHGEFALLEN' if fehler else 'BESTANDEN'} (18 Parserfälle, Plan, Schreiben, Anwenden, {len(MUTATIONEN)} Mutationen)")
+    print(f"verify_devisen_datum: {'DURCHGEFALLEN' if fehler else 'BESTANDEN'} (27 Parserfälle, Plan, Schreiben, Anwenden, {len(MUTATIONEN)} Mutationen)")
     return 1 if fehler else 0
 
 

@@ -1,8 +1,8 @@
 """
 SeasonAlpha — Backfill: log_return Spalte in prices-Tabelle
 ==============================================================
-Berechnet ln(close_t / close_{t-1}) fuer alle bestehenden Zeilen
-und schreibt den Wert in die Spalte `log_return`.
+Fuellt fehlende `log_return` (NULL) aus den gespeicherten Schlusskursen.
+Vorhandene Renditen bleiben unveraendert (seit 2026-12-28).
 
 Voraussetzung: ALTER TABLE prices ADD COLUMN log_return DOUBLE PRECISION;
 
@@ -19,49 +19,27 @@ _project_dir = str(pathlib.Path(__file__).resolve().parent.parent)
 if _project_dir not in sys.path:
     sys.path.insert(0, _project_dir)
 
-import numpy as np
-import pandas as pd
-from shared.supabase_client import get_client, fetch_prices, upsert_prices
 from shared.symbols import get_all_tickers
 
 
 def backfill_ticker(ticker: str) -> int:
-    """Berechnet log_return fuer einen Ticker und schreibt in Supabase.
+    """Füllt FEHLENDE log_return eines Tickers (shared.sitzungsluecke.fuelle_null_renditen).
+
+    Vorhandene Renditen bleiben. Bis 2026-12 rechnete das Skript jede Rendite aus den gespeicherten Schlüssen neu:
+    das überschrieb bereinigte Renditen (fehlende Yahoo-Sitzung) und rechnete bei gemischter Kursbasis falsch,
+    z. B. nach einem Split, dessen Altkurse noch nicht umgestellt sind (Codex B3, 2026-12-28).
 
     Returns:
-        Anzahl aktualisierter Zeilen.
+        Anzahl gefüllter Zeilen. RuntimeError, wenn eine Rendite ungeklärt bleibt.
     """
-    records = fetch_prices(ticker)
-    if not records or len(records) < 2:
-        return 0
-
-    df = pd.DataFrame(records)
-    df["date"] = pd.to_datetime(df["date"])
-    df = df.sort_values("date")
-
-    # log_return berechnen
-    df["close"] = pd.to_numeric(df["close"], errors="coerce")
-    df["log_return"] = np.log(df["close"] / df["close"].shift(1))
-
-    # Batch-Update: Nur Zeilen mit gueltigem log_return
-    updates = []
-    for _, row in df.iterrows():
-        if pd.isna(row["log_return"]):
-            continue
-        updates.append({
-            "ticker": ticker,
-            "date": row["date"].strftime("%Y-%m-%d"),
-            "close": round(float(row["close"]), 4),
-            "log_return": round(float(row["log_return"]), 8),
-        })
-
-    # Chunked upsert (500 pro Batch)
-    chunk_size = 500
-    for i in range(0, len(updates), chunk_size):
-        chunk = updates[i:i + chunk_size]
-        upsert_prices(chunk)
-
-    return len(updates)
+    from shared.sitzungsluecke import fuelle_null_renditen, lade_frisch
+    # Der Download läuft nur, wenn dem Ticker eine Rendite fehlt; gerechnet wird auf seiner einen Kursbasis
+    erg = fuelle_null_renditen(ticker, lambda: lade_frisch(ticker, "max"))
+    if erg["aufgeteilt"]:
+        print(f"      Folgerendite aufgeteilt: {erg['aufgeteilt'][:10]}")
+    if erg["ungeklaert"]:
+        raise RuntimeError(f"{erg['gefuellt']} gefüllt, ungeklärt: {erg['ungeklaert'][:10]}")
+    return erg["gefuellt"]
 
 
 def main():
@@ -75,15 +53,18 @@ def main():
     print(f"Gefunden: {len(all_tickers)} Ticker\n")
 
     total_updated = 0
+    fehler = 0
     for i, ticker in enumerate(all_tickers, 1):
         try:
             count = backfill_ticker(ticker)
             total_updated += count
-            print(f"  [{i:3d}/{len(all_tickers)}] {ticker:12s} — {count:6d} Zeilen aktualisiert")
+            print(f"  [{i:3d}/{len(all_tickers)}] {ticker:12s} — {count:6d} Zeilen gefüllt")
         except Exception as e:
+            fehler += 1
             print(f"  [{i:3d}/{len(all_tickers)}] {ticker:12s} — FEHLER: {e}")
 
-    print(f"\nFertig: {total_updated} Zeilen insgesamt aktualisiert.")
+    print(f"\nFertig: {total_updated} Zeilen gefüllt, {fehler} Ticker mit Fehler.")
+    return 1 if fehler else 0
 
 
 if __name__ == "__main__":
@@ -91,4 +72,4 @@ if __name__ == "__main__":
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent.parent))
     from shared.produktionssperre import produktion
     with produktion("backfill_log_return"):
-        main()
+        sys.exit(main())

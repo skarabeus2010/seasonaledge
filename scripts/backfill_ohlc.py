@@ -74,11 +74,11 @@ def backfill_ticker(ticker: str) -> dict:
         yrow = yahoo_df.loc[dt]
         db_close = float(db_df.loc[dt, "close"]) if "close" in db_df.columns else None
 
+        # Nur OHLCV ergänzen: Rendite und Quelle der Bestandszeile bleiben (Codex B3, 2026-12-28)
         rec = {
             "ticker": ticker,
             "date": dt.strftime("%Y-%m-%d"),
             "close": round(float(yrow["Close"]), 4),
-            "source": "yahoo",
         }
 
         for col in ["Open", "High", "Low"]:
@@ -87,9 +87,6 @@ def backfill_ticker(ticker: str) -> dict:
 
         if "Volume" in yrow.index and pd.notna(yrow["Volume"]):
             rec["volume"] = int(yrow["Volume"])
-
-        if "log_return" in yrow.index and pd.notna(yrow["log_return"]):
-            rec["log_return"] = round(float(yrow["log_return"]), 8)
 
         updates.append(rec)
 

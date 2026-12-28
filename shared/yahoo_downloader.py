@@ -131,8 +131,14 @@ def _devisen_tage(df: pd.DataFrame, meta: dict) -> pd.DataFrame:
        sind beide gleich, die Regel gilt deshalb für alle Jahre. Gegen die EZB-Kurse geprüft (2026-12-28).
        Nur die laufende Kerze (Zeitstempel ≠ 0 Uhr) trägt einen echten letzten Kurs. Eine fertige letzte Kerze ohne
        Nachfolger hat keinen bekannten Schluss und entfällt.
-    Freitags enthält der Schluss damit auch die Bewegung bis Montag 0 Uhr; Hoch/Tief werden auf ihn erweitert.
+    4. Lücke: als Schluss gilt nur die Eröffnung des DIREKT folgenden Handelstags. Fehlt dessen Kerze oder ihre
+       Eröffnung, ist der Schluss unbekannt und der Tag entfällt (die Zeile in `prices` bleibt, wie sie ist). Früher
+       rückte die Eröffnung eines späteren Tages nach: der Vortag trug dann die Bewegung zweier Tage (Codex A1).
+       Die Funktion bekommt deshalb auch Kerzen ohne `Close`: deren Eröffnung ist der Schluss des Vortags.
+    Freitags enthält der Schluss damit auch die Bewegung bis Montag 0 Uhr. Hoch/Tief umschließen Eröffnung und Schluss.
     """
+    from datetime import timedelta
+    from shared.exchange_holidays import is_trading_day
     zone = meta.get("exchangeTimezoneName")
     if not zone:
         raise ValueError(f"{meta.get('symbol')}: Devisen ohne Zeitzone, Datum unbekannt")
@@ -140,18 +146,33 @@ def _devisen_tage(df: pd.DataFrame, meta: dict) -> pd.DataFrame:
     df.index = df.index.tz_localize("UTC").tz_convert(zone).tz_localize(None)
     df.index.name = "Date"
     df = df[df.index.day_of_week < 5]
+    # Mehrere Stände eines Tages: der letzte MIT Kurs gilt (ein späterer Stand ohne Close verdrängte sonst den
+    # gültigen Intraday-Kurs, Codex R2-3); die Eröffnung bleibt die erste bekannte (Kerze von 0 Uhr)
+    tag = df.index.normalize()
+    erste = df["Open"].groupby(tag).first()
+    hat = df["Close"].notna()
+    df = df[(hat | ~hat.groupby(tag).transform("any")).to_numpy()]
     df = df[~df.index.normalize().duplicated(keep="last")].copy()
     if df.empty:
         return df
+    df["Open"] = erste.reindex(df.index.normalize()).to_numpy()
     df = _devisen_ersatz(df, str(meta.get("symbol")))
     laufend = df.index[-1] != df.index[-1].normalize()
     letzter = df["Close"].iloc[-1]
-    df["Close"] = df["Open"].shift(-1)
+
+    def folgetag(tag):
+        tag += timedelta(days=1)
+        while not is_trading_day(tag, "FOREX"):
+            tag += timedelta(days=1)
+        return tag
+    tage = [t.date() for t in df.index]
+    direkt = [n is not None and n == folgetag(t) for t, n in zip(tage, tage[1:] + [None])]
+    df["Close"] = df["Open"].shift(-1).where(direkt)
     if laufend:
         df.iloc[-1, df.columns.get_loc("Close")] = letzter
     df = df[df["Close"] > 0].copy()
-    df["High"] = df[["High", "Close"]].max(axis=1)
-    df["Low"] = df[["Low", "Close"]].min(axis=1)
+    df["High"] = df[["High", "Open", "Close"]].max(axis=1)
+    df["Low"] = df[["Low", "Open", "Close"]].min(axis=1)
     return df
 
 
@@ -193,15 +214,15 @@ def _parse_yahoo_response(data: dict) -> pd.DataFrame:
     }, index=index)
 
     df.index.name = "Date"
-    df = df.dropna(subset=["Close"])
-
     for col in ["Open", "High", "Low", "Close"]:
         df[col] = pd.to_numeric(df[col], errors="coerce")
-    df["Volume"] = pd.to_numeric(df["Volume"], errors="coerce").fillna(0).astype(int)
 
+    # Devisen VOR dem Verwerfen der Kerzen ohne Schluss: ihre Eröffnung ist der Schluss des Vortags
     meta = result.get("meta") or {}
     if meta.get("instrumentType") == "CURRENCY" and meta.get("dataGranularity") == "1d":
         df = _devisen_tage(df, meta)
+    df = df.dropna(subset=["Close"]).copy()
+    df["Volume"] = pd.to_numeric(df["Volume"], errors="coerce").fillna(0).astype(int)
     return df
 
 
