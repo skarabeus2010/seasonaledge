@@ -136,6 +136,12 @@ def refresh_tickers(tickers, group_name, dry_run=False):
                 print(f"    [{i:2d}/{len(tickers)}] {ticker} — Börse geschlossen, verworfen: {sorted(_zu)}")
             # log_return berechnen (ln(close_t / close_{t-1}))
             df["log_return"] = np.log(df["Close"] / df["Close"].shift(1))
+            # Eine Sitzung, die Yahoo nicht mehr führt, die aber in `prices` steht, zählte sonst doppelt
+            # (^STOXX50E 24.12.2026). Ladefehler → Ticker scheitert, es wird keine falsche Rendite geschrieben.
+            from shared.sitzungsluecke import bereinige
+            _ab = bereinige(ticker, df)
+            if _ab:
+                print(f"    [{i:2d}/{len(tickers)}] {ticker} — Sitzung fehlt im Download, Rendite bereinigt: {sorted(_ab)}")
 
             # TDOM/TDOY nach Börsenkalender für GENAU diese Zeilen (P2, Plan v7). Früher: letzte DB-Zeile
             # + Kalenderschritte über die heruntergeladenen Tage — eine Lücke zwischen DB-Stand und Download

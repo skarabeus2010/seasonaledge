@@ -256,6 +256,10 @@ jobs:
       # die Bewegung zaehlte doppelt (NG=F 26.11.). Geschlossene NYSE-Tage werden vor der log_return-Rechnung verworfen.
       - name: Waechter - Intraday schreibt keine geschlossenen NYSE-Tage
         run: python3 scripts/verify_intraday_handelstage.py
+      # ^STOXX50E 24.12.2026: Yahoo fuehrte die Sitzung nachtraeglich nicht mehr, die Zeile in prices zaehlte doppelt.
+      # Echte Schreiber (Intraday, Nightly) mit Attrappen; dazu Health-Check: NYSE-Sitzungen statt Mo-Fr.
+      - name: Waechter - Fehlende Yahoo-Sitzung und Sitzungszaehlung
+        run: python3 scripts/verify_sitzungsluecke.py
       # Indikator-Zwillinge (Audit 2026-11-15): shared/indicators.py = landing/js/indicators.js fuer EMA (SMA-Start),
       # RSI (Wilder, ohne Verlust 100, flach unbestimmt), Bollinger (Population), MACD/LBR; Handfaelle beider Seiten.
       # Mutationen 7/7 (verify_indikator_zwillinge_mutation.py).

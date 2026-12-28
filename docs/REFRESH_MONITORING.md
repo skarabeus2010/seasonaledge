@@ -339,3 +339,7 @@ bzw. `--to`, oder `docker exec seasonalpha-app python3 scripts/daily_newsletter.
 `collect_health_data()` und den echten Mailadapter mit Attrappen aus) + `verify_briefing_versand_mutation.py`
 (36/36). Review: [R1](review_prompts/2026-10-12_briefing_timer.md) …
 [Freigabe R5](review_prompts/2026-10-12_briefing_timer_r5_antwort.md).
+
+### nginx-Reload für erneuerte Zertifikate (seit 2026-12-28)
+
+`sa-nginx-reload.timer` (Mo 04:30 Berlin): `nginx -t`, nur bei Erfolg `nginx -s reload` im Container `seasonalpha-nginx`. certbot erneuert nur die Dateien; ohne Reload liefert nginx das alte Zertifikat bis zum Ablauf aus. Gilt für alle Domains des gemeinsamen nginx, deshalb keinen zweiten Timer anlegen. Prüfen: `journalctl -u sa-nginx-reload.service`.

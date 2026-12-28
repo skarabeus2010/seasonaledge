@@ -1,0 +1,13 @@
+[Unit]
+Description=SeasonAlpha nginx-Reload montags 04:30 Berliner Zeit
+
+[Timer]
+# Woechentlich genuegt: certbot erneuert rund 30 Tage vor Ablauf.
+OnCalendar=Mon *-*-* 04:30:00 Europe/Berlin
+AccuracySec=1min
+# Nicht nachholen: nach einem Serverausfall startet nginx ohnehin neu und liest die Zertifikate dabei ein.
+Persistent=false
+Unit=sa-nginx-reload.service
+
+[Install]
+WantedBy=timers.target

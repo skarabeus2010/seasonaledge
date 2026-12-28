@@ -36,8 +36,8 @@ TEMPLATE_DIR = pathlib.Path(_project_dir) / "scripts" / "templates"
 TEMPLATE_NAME = "health_report.html.j2"
 DRY_RUN_OUTPUT_FILE = pathlib.Path(_project_dir) / "health_report_preview.html"
 
-# Schwellen in Werktagen (Mo-Fr). Crypto ist 24/7 aber wir pruefen gegen UTC-Datum.
-PRICES_MAX_AGE_WORKDAYS = 1       # SPY darf hoechstens 1 Werktag alt sein
+# Schwelle in NYSE-Sitzungen (Feiertage zählen nicht). Crypto ist 24/7 aber wir pruefen gegen UTC-Datum.
+PRICES_MAX_AGE_SITZUNGEN = 1      # SPY darf hoechstens 1 Sitzung zurueckliegen
 CRYPTO_MAX_AGE_DAYS = 1           # BTC darf hoechstens 1 Tag alt sein
 WEEKLY_SCANNER_MAX_AGE_DAYS = 8   # Scanner laeuft Sonntags, 8 Tage Puffer
 POLYMARKET_MAX_AGE_DAYS = 2       # Phase G taeglich
@@ -86,6 +86,13 @@ def _last_workday(ref: date) -> date:
     while d.weekday() >= 5:
         d -= timedelta(days=1)
     return d
+
+
+def _sitzungen_hinterher(letzte: date, bis: date) -> int:
+    """Zahl der NYSE-Sitzungen nach `letzte` bis einschließlich `bis`. Feiertage zählen nicht: am 26.–28.12.2026
+    meldete die Mo–Fr-Zählung „1 Werktag hinterher“, obwohl der 24.12. die letzte Sitzung war."""
+    from shared.exchange_holidays import is_trading_day
+    return sum(is_trading_day(letzte + timedelta(days=i), "NYSE") for i in range(1, (bis - letzte).days + 1))
 
 
 def _status(ok: bool, warn: bool = False) -> str:
@@ -342,22 +349,16 @@ def collect_health_data() -> dict:
         else:
             last_date_str = rows[0]["date"]
             last_d = datetime.strptime(last_date_str, "%Y-%m-%d").date()
-            age_workdays = 0
-            probe = last_workday
-            while probe > last_d:
-                probe -= timedelta(days=1)
-                while probe.weekday() >= 5:
-                    probe -= timedelta(days=1)
-                age_workdays += 1
+            alter = _sitzungen_hinterher(last_d, yesterday_utc)
 
-            if age_workdays == 0:
+            if alter == 0:
                 status, detail = "green", f"Aktuell bis {last_date_str}"
-            elif age_workdays <= PRICES_MAX_AGE_WORKDAYS:
+            elif alter <= PRICES_MAX_AGE_SITZUNGEN:
                 status = "yellow"
-                detail = f"{last_date_str} ({age_workdays} Werktag hinterher)"
+                detail = f"{last_date_str} ({alter} Sitzung hinterher)"
             else:
                 status = "red"
-                detail = f"{last_date_str} ({age_workdays} Werktage hinterher)"
+                detail = f"{last_date_str} ({alter} Sitzungen hinterher)"
             checks.append({
                 "name": "prices: SPY",
                 "status": status,
@@ -859,16 +860,10 @@ def collect_health_data() -> dict:
             last_date_str = letzte[0]["date"] if letzte else "—"
             # Nachrechnung bis zum gespeicherten Datum: während der US-Handelszeit trägt `prices` schon eine
             # Intraday-Zeile von heute (der GitHub-Cron 05:00 UTC startete z. B. am 24.11. erst 15:29 UTC).
-            # Ob der Lauf aktuell ist, entscheidet getrennt das Alter in Werktagen.
+            # Ob der Lauf aktuell ist, entscheidet getrennt das Alter in NYSE-Sitzungen.
             neu = stress_score.stress_bis(daten, closes, last_date_str) if letzte else {}
             last_d = datetime.strptime(last_date_str, "%Y-%m-%d").date() if letzte else None
-            age_workdays = 0
-            probe = last_workday
-            while last_d is not None and probe > last_d:
-                probe -= timedelta(days=1)
-                while probe.weekday() >= 5:
-                    probe -= timedelta(days=1)
-                age_workdays += 1
+            alter = _sitzungen_hinterher(last_d, yesterday_utc) if last_d is not None else 0
             if not letzte:
                 status, detail = "red", "Lauf ohne Zeilen"
             elif (last_date_str != neu.get("date") or neu.get("score") is None
@@ -877,12 +872,12 @@ def collect_health_data() -> dict:
                 status = "red"
                 detail = (f"Gespeicherter Wert {last_date_str} weicht von der Nachrechnung ab "
                           f"(nachgerechnet für {neu.get('date')}) — Lauf prüfen")
-            elif age_workdays == 0:
+            elif alter == 0:
                 status, detail = "green", f"Aktuell bis {last_date_str}, nachgerechnet gleich"
-            elif age_workdays <= 1:
-                status, detail = "yellow", f"{last_date_str} ({age_workdays} Werktag hinterher)"
+            elif alter <= 1:
+                status, detail = "yellow", f"{last_date_str} ({alter} Sitzung hinterher)"
             else:
-                status, detail = "red", f"{last_date_str} ({age_workdays} Werktage hinterher)"
+                status, detail = "red", f"{last_date_str} ({alter} Sitzungen hinterher)"
             checks.append({"name": _name6, "status": status, "detail": detail, "value": last_date_str})
             downgrade(status)
     except Exception as e:

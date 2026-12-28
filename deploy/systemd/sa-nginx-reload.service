@@ -1,0 +1,16 @@
+# SeasonAlpha — nginx-Reload nach Zertifikatserneuerung (Mo 04:30 Berlin, ausgeloest von sa-nginx-reload.timer).
+# certbot erneuert die Zertifikate, laedt nginx aber nicht neu: ohne Reload liefert nginx das alte Zertifikat bis zum
+# Ablauf aus. Betrifft ALLE Domains dieses nginx, auch die der Nachbarprojekte (abgestimmt 28.12.2026).
+# Erst `nginx -t`: bei fehlerhafter Konfiguration kein Reload, die Unit wird rot, nginx laeuft mit dem alten Stand weiter.
+# Installation/Aktualisierung: deploy/install_timers.sh (laeuft im Deploy).
+
+[Unit]
+Description=SeasonAlpha nginx-Reload (erneuerte Zertifikate ausliefern)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/docker exec seasonalpha-nginx nginx -t
+ExecStart=/usr/bin/docker exec seasonalpha-nginx nginx -s reload
+TimeoutStartSec=2min

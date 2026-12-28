@@ -98,7 +98,14 @@ def refresh_ticker_data(tickers: list[str], years_back: int = 20, quick_mode: bo
                 from shared.supabase_client import upsert_prices
                 from shared.exchange_holidays import tdom_tdoy_fuer_ticker
                 _cutoff = (date.today() - __import__('datetime').timedelta(days=7)).strftime("%Y-%m-%d")
-                _recent = df[df.index >= _cutoff] if hasattr(df.index, 'year') else df
+                # Sitzung fehlt bei Yahoo, steht aber in `prices` (^STOXX50E 24.12.2026): Rendite der nächsten Zeile
+                # bereinigen. 15 Zeilen, damit auch die Lücke vor der ersten geschriebenen Zeile sichtbar ist.
+                from shared.sitzungsluecke import bereinige
+                _recent = df.tail(15).copy()
+                _ab = bereinige(ticker, _recent)
+                if _ab:
+                    app_logger.warning(f"nightly_refresh: {ticker} — Sitzung fehlt im Download, Rendite bereinigt: {sorted(_ab)}")
+                _recent = _recent[_recent.index >= _cutoff]
                 # TDOM/TDOY nach Börsenkalender für GENAU diese Zeilen (P2). Früher kamen sie aus preprocess():
                 # ein Yahoo-Download hat keine Spalte → cumcount → jede Nacht neue Drift (SAP.DE 2026-09-07/08
                 # beide (5,174)). Kann der Kalender nicht rechnen, gehen die Kurse ohne Nummern raus, und der
