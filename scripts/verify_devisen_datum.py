@@ -196,6 +196,95 @@ def pruefe_schreiben() -> list[str]:
     return f
 
 
+def pruefe_anwenden() -> list[str]:
+    """Kompletter Weg `_anwenden` mit den echten Hilfsfunktionen; nur der Datenbank-Client ist nachgebaut."""
+    import contextlib
+    import copy
+    import io
+    import json
+    import tempfile
+    import httpx
+    import devisen_datum_plan as dp
+    import shared.db_wiederholung as dw
+    import shared.supabase_client as sc
+    f, tab, stand = [], {}, {"bruch": 0, "neu": 0}
+
+    class Anfrage:
+        def __init__(self):
+            self.art, self.filter = "select", []
+
+        def select(self, *_):
+            return self
+
+        def upsert(self, zeilen, on_conflict):
+            self.art, self.zeilen = "upsert", zeilen
+            return self
+
+        def delete(self):
+            self.art = "delete"
+            return self
+
+        def eq(self, k, v):
+            self.filter.append(lambda z: z[k] == v)
+            return self
+
+        def gt(self, k, v):
+            self.filter.append(lambda z: z[k] > v)
+            return self
+
+        def in_(self, k, v):
+            self.filter.append(lambda z: z[k] in v)
+            return self
+
+        def order(self, _):
+            return self
+
+        def limit(self, n):
+            self.n = n
+            return self
+
+        def execute(self):
+            if self.art != "select" and stand["bruch"]:
+                stand["bruch"] -= 1
+                raise httpx.RemoteProtocolError("ConnectionTerminated")
+            treffer = [k for k, z in sorted(tab.items()) if all(p(z) for p in self.filter)]
+            if self.art == "upsert":
+                for z in self.zeilen:
+                    tab[(z["ticker"], z["date"])] = dict(z)
+            elif self.art == "delete":
+                for k in treffer:
+                    del tab[k]
+            return types.SimpleNamespace(data=[copy.deepcopy(tab[k]) for k in treffer[:self.n]] if self.art == "select" else [])
+
+    def client(force_new=False):
+        stand["neu"] += bool(force_new)
+        return types.SimpleNamespace(table=lambda _t: Anfrage())
+
+    tage = [(dt.date(2015, 1, 1) + dt.timedelta(days=i)).isoformat() for i in range(1300)]   # mehr als eine Ladeseite
+    zeile = lambda d, c: {"date": d, **{k: None for k in dp.FELDER}, "close": c, "source": "yahoo"}  # noqa: E731
+    alt, ziel = [zeile(d, 1.0) for d in tage], [zeile(d, 2.0) for d in tage[200:]]
+    plan = {"plaene": [{"ticker": "A", "ab": tage[0], "bis": tage[-1], "alt": alt, "ziel": ziel}]}
+    tab.update({("A", z["date"]): {"ticker": "A", **z} for z in alt})
+    gesichert = sc.get_client, dw.warte
+    sc.get_client, dw.warte = client, lambda v: None
+    try:
+        with tempfile.TemporaryDirectory() as ordner, contextlib.redirect_stdout(io.StringIO()):
+            datei = pathlib.Path(ordner) / "plan.json"
+            datei.write_text(json.dumps(plan), encoding="utf-8")
+            for von, nach, soll in (("alt", "ziel", ziel), ("ziel", "alt", alt)):
+                stand.update(bruch=1, neu=0)
+                rc = dp._anwenden(str(datei), von, nach)
+                if rc or {k[1]: z["close"] for k, z in tab.items()} != {z["date"]: z["close"] for z in soll}:
+                    f.append(f"Anwenden {von}→{nach}: Ergebnis falsch (rc {rc})")
+                if stand["neu"] != 1:
+                    f.append(f"Anwenden {von}→{nach}: kein neuer Client nach Verbindungsabbruch")
+    except Exception as e:  # noqa: BLE001
+        f.append(f"Anwenden: {type(e).__name__} {e}")
+    finally:
+        sc.get_client, dw.warte = gesichert
+    return f
+
+
 MUTATIONEN = [
     ("Ersatzkurs greift nicht", '            df.loc[i, "Open"] = kurs\n', ''),
     ("Yahoo-Kürzel unbekannt", '_YAHOO_ALIAS.get(symbol, symbol)', 'symbol'),
@@ -216,7 +305,7 @@ MUTATIONEN = [
 
 
 def main() -> int:
-    fehler = pruefe(_parser(QUELLE)) + pruefe_plan() + pruefe_schreiben()
+    fehler = pruefe(_parser(QUELLE)) + pruefe_plan() + pruefe_schreiben() + pruefe_anwenden()
     for name, alt, neu in MUTATIONEN:
         if QUELLE.count(alt) != 1:
             fehler.append(f"Mutation {name}: Anker {QUELLE.count(alt)}× gefunden")
@@ -224,7 +313,7 @@ def main() -> int:
             fehler.append(f"Mutation unbemerkt: {name}")
     for x in fehler:
         print("FEHL", x)
-    print(f"verify_devisen_datum: {'DURCHGEFALLEN' if fehler else 'BESTANDEN'} (18 Parserfälle, Plan, Schreiben, {len(MUTATIONEN)} Mutationen)")
+    print(f"verify_devisen_datum: {'DURCHGEFALLEN' if fehler else 'BESTANDEN'} (18 Parserfälle, Plan, Schreiben, Anwenden, {len(MUTATIONEN)} Mutationen)")
     return 1 if fehler else 0
 
 

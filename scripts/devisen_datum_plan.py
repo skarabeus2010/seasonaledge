@@ -150,22 +150,31 @@ def uebertrage(plaene: list[dict], von: str, nach: str, lade, upsert, loesche) -
 
 def _anwenden(datei: str, von: str, nach: str) -> int:
     from shared.db_wiederholung import mit_wiederholung
-    from shared.supabase_client import get_client, upsert_prices
+    from shared.supabase_client import get_client, upsert_prices   # Schreiben und Löschen sind wiederholbar
     with open(datei, encoding="utf-8") as f:
         plaene = json.load(f)["plaene"]
 
     def loesche(t, tage):
-        mit_wiederholung(lambda: get_client().table("prices").delete().eq("ticker", t).in_("date", tage).execute(), was=f"löschen {t}")
+        mit_wiederholung(lambda neu: get_client(force_new=neu).table("prices").delete().eq("ticker", t).in_("date", tage).execute(),
+                         was=f"löschen {t}", log=print)
 
-    fehler = uebertrage(plaene, von, nach, _lade_db, lambda z: mit_wiederholung(lambda: upsert_prices(z), was="schreiben"), loesche)
+    def upsert(zeilen):
+        def versuch(neu):
+            get_client(force_new=neu)
+            upsert_prices(zeilen)
+        mit_wiederholung(versuch, was="schreiben", log=print)
+
+    fehler = uebertrage(plaene, von, nach, lambda t: mit_wiederholung(lambda neu: _lade_db(t, neu), was=f"laden {t}", log=print),
+                        upsert, loesche)
     for x in fehler:
         print("FEHLER", x)
     print("Ergebnis:", "GESCHEITERT" if fehler else "vollständig geschrieben und zurückgelesen")
     return 1 if fehler else 0
 
 
-def _lade_db(ticker: str) -> list[dict]:
+def _lade_db(ticker: str, neuer_client: bool = False) -> list[dict]:
     from shared.supabase_client import get_client
+    get_client(force_new=neuer_client)
     raus, letzte = [], "1800-01-01"
     while True:
         teil = (get_client().table("prices").select("date,open,high,low,close,volume,log_return,tdom,tdoy,source")
