@@ -371,9 +371,43 @@ def block_getall():
            "statement timeout" in r.get("msg", ""), str(r))
 
 
+def block_audit() -> None:
+    """Sonntags-Audit: ein Reparaturlauf zählt nur als gefixt, wenn er Zeilen geschrieben hat."""
+    import contextlib
+    import scripts.check_db_completeness as cdc
+    leer = "  Fehlende Tage gesamt: 6\n  Nachgeladen: 0\n"
+    voll = "  [  1/1] X — ⚡ 2 fehlend, 2 nachgeladen (NYSE)\n  Fehlende Tage gesamt: 2\n  Nachgeladen: 2\n"
+    rend = "  [  1/1] X — ✓ OK (250 Zeilen, NYSE), 3 offene Renditen gefüllt\n  Nachgeladen: 0\n"
+    pruefe("[Audit] Wirkung", [cdc.schreibwirkung("fix_missing_days.py", a) for a in (leer, voll, rend, "")] == [0, 2, 3, None]
+           and cdc.schreibwirkung("backfill_ohlc.py", leer) is None, "schreibwirkung liest die Ausgabe falsch")
+    echt, aufrufe = cdc._run_script, []
+    antworten = {"A": (True, leer), "B": (True, voll), "C": (False, voll), "D": (True, rend)}
+
+    def attrappe(script, args, timeout=1800):
+        aufrufe.append((script, args))
+        return antworten[args[-1]] if script == "fix_missing_days.py" else (True, "")
+    cdc._run_script = attrappe
+    try:
+        ctx = {"findings": {"price_gaps": {"A": 6, "B": 2, "C": 1, "D": 1}, "null_ohlc": 1}, "fix": True,
+               "fix_derived": False, "max_fixes": 50}
+        with contextlib.redirect_stdout(io.StringIO()):
+            fixed, done, empf = cdc.run_fixes(ctx)
+        # B (2 Zeilen), D (3 Renditen), backfill_ohlc (Wirkung unbekannt) zählen; A (0 Zeilen) und C (gescheitert) nicht
+        pruefe("[Audit] Zählung", fixed == 3 and len(done) == 5, f"fixed {fixed}, done {len(done)}")
+        pruefe("[Audit] Kennzeichnung", sum("ohne Wirkung" in d for d in done) == 1 and sum("gescheitert" in d for d in done) == 1
+               and next(d for d in done if "ohne Wirkung" in d).split("  #")[0].endswith("--ticker A"), str(done))
+        ctx["max_fixes"], aufrufe[:] = 2, []
+        with contextlib.redirect_stdout(io.StringIO()):
+            fixed, done, empf = cdc.run_fixes(ctx)
+        # Obergrenze zählt Läufe, nicht Treffer: sonst liefe ein wirkungsloser Fix beliebig oft
+        pruefe("[Audit] Obergrenze", len(aufrufe) == 2 and len(empf) == 3, f"{len(aufrufe)} Läufe, {len(empf)} empfohlen")
+    finally:
+        cdc._run_script = echt
+
+
 def main() -> int:
     for name, block in (("Health", block_health), ("Haupt", block_haupt),
-                        ("Cache/Ticker", block_cache_und_ticker), ("getAll", block_getall)):
+                        ("Cache/Ticker", block_cache_und_ticker), ("getAll", block_getall), ("Audit", block_audit)):
         try:
             block()
         except Exception as e:  # eine Ausnahme ist nie ein Nachweis

@@ -968,6 +968,100 @@ pruefe("der SPY-Check ruft kursstand_spy", HC_QUELLE.count("status, detail = kur
 pruefe("der Stress-Check ruft kursstand_stress", HC_QUELLE.count("status, detail = kursstand_stress(last_d, now_utc)\n") == 1)
 pruefe("kein weiterer Aufruf der Entscheidung an den Verbrauchern vorbei", HC_QUELLE.count("bewerte_kursstand(") == 3)
 
+
+
+def devisen(fn) -> list[str]:
+    """Gescheiterte Fälle des Devisen-Checks (EURUSD=X): ab 07:00 UTC die Zeile von heute, davor die des letzten
+    Wochentags; 25.12. und 1.1. zählen nicht. Dezember 2026: 17. = Do, 18. = Fr, 21. = Mo, 22. = Di."""
+    z = lambda *a: datetime(*a, tzinfo=timezone.utc)  # noqa: E731
+    f = []
+    for name, letzte, jetzt, erwartet in [
+        ("Di 08 Uhr, Zeile von heute", date(2026, 12, 22), z(2026, 12, 22, 8), "green"),
+        ("Di 08 Uhr, nur Montag", date(2026, 12, 21), z(2026, 12, 22, 8), "yellow"),
+        ("Di 05 Uhr (Health-Lauf), Montag da", date(2026, 12, 21), z(2026, 12, 22, 5), "green"),
+        ("Di 06:59 Uhr, Montag da", date(2026, 12, 21), z(2026, 12, 22, 6, 59), "green"),
+        ("Di 07:00 Uhr, Montag da", date(2026, 12, 21), z(2026, 12, 22, 7), "yellow"),
+        ("Di 05 Uhr, Montag fehlt (Fehler vom 29.12.)", date(2026, 12, 18), z(2026, 12, 22, 5), "yellow"),
+        ("Di 05 Uhr, Freitag und Montag fehlen", date(2026, 12, 17), z(2026, 12, 22, 5), "red"),
+        ("Samstag, Freitag da", date(2026, 12, 18), z(2026, 12, 19, 5), "green"),
+        ("Samstag 08 Uhr, Freitag da", date(2026, 12, 18), z(2026, 12, 19, 8), "green"),
+        ("Sonntag, Freitag fehlt", date(2026, 12, 17), z(2026, 12, 20, 5), "yellow"),
+        ("Montag 05 Uhr, Freitag da", date(2026, 12, 18), z(2026, 12, 21, 5), "green"),
+        ("Montag 08 Uhr, Montag fehlt", date(2026, 12, 18), z(2026, 12, 21, 8), "yellow"),
+        ("25.12. zählt nicht", date(2026, 12, 24), z(2026, 12, 27, 5), "green"),
+        ("Mo nach dem 25.12., Montag fehlt", date(2026, 12, 24), z(2026, 12, 28, 8), "yellow"),
+        ("1.1. zählt nicht", date(2026, 12, 31), z(2027, 1, 3, 5), "green"),
+        ("Wochenendstempel", date(2026, 12, 19), z(2026, 12, 21, 5), "red"),
+        ("Zukunft", date(2026, 12, 23), z(2026, 12, 22, 8), "red"),
+        ("Sommer: nach 23 Uhr UTC ist in London der Folgetag", date(2026, 7, 8), z(2026, 7, 7, 23, 30), "green"),
+    ]:
+        try:
+            ist = fn(letzte, jetzt)[0]
+        except Exception as e:  # noqa: BLE001
+            ist = f"Absturz {type(e).__name__}"
+        if ist != erwartet:
+            f.append(f"{name}: {ist} statt {erwartet}")
+    return f
+
+
+df_ = devisen(hc.kursstand_devisen)
+pruefe(f"18 Fälle des Devisen-Checks{': ' + '; '.join(df_) if df_ else ''}", not df_)
+
+
+class _HcKette:
+    """Client-Attrappe für collect_health_data: nur prices/EURUSD=X liefert eine Zeile, jede andere Abfrage ist leer."""
+
+    def __init__(self, stand, filter_=None):
+        self.stand, self.filter = stand, filter_ or {}
+
+    def table(self, name):
+        return _HcKette(self.stand, {"table": name})
+
+    def eq(self, spalte, wert):
+        self.filter[spalte] = wert
+        return self
+
+    def execute(self):
+        treffer = self.filter.get("table") == "prices" and self.filter.get("ticker") == "EURUSD=X" and self.stand
+        return types.SimpleNamespace(data=[{"date": self.stand}] if treffer else [], count=0)
+
+    def __getattr__(self, _):
+        return lambda *a, **k: self
+
+
+def health_eintrag(modul_hc, stand, jetzt):
+    """collect_health_data() echt ausführen (feste Uhr, kein Netz: die HTTP-Prüfung der Options-Dateien ist für den
+    Lauf ersetzt) und den Devisen-Eintrag zurückgeben."""
+    class _Uhr(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return jetzt.astimezone(tz) if tz else jetzt.replace(tzinfo=None)
+    alt_dt, alt_mod, alt_http = modul_hc.datetime, sys.modules.get("shared.supabase_client"), modul_hc._http_auslieferung
+    modul_hc._http_auslieferung = lambda *a, **k: ("green", "Attrappe")
+    sys.modules["shared.supabase_client"] = types.SimpleNamespace(get_client=lambda *a, **k: _HcKette(stand))
+    modul_hc.datetime = _Uhr
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            ctx = modul_hc.collect_health_data()
+    finally:
+        modul_hc.datetime, modul_hc._http_auslieferung = alt_dt, alt_http
+        if alt_mod is not None:
+            sys.modules["shared.supabase_client"] = alt_mod
+        else:
+            sys.modules.pop("shared.supabase_client", None)
+    return [c for c in ctx["checks"] if c["name"] == "prices: EURUSD=X (Devisen)"]
+
+
+_di8 = datetime(2026, 12, 22, 8, 0, tzinfo=timezone.utc)
+_ein = [(health_eintrag(hc, stand, _di8) or [{}]) for stand in ("2026-12-22", "2026-12-21", "2026-12-17", None)]
+pruefe(f"collect_health_data führt den Devisen-Check einmal: {[len(e) for e in _ein]}", all(len(e) == 1 for e in _ein))
+pruefe(f"… mit dem Status der Entscheidung: {[e[0].get('status') for e in _ein]}",
+       [e[0].get("status") for e in _ein] == ["green", "yellow", "red", "red"])
+pruefe("… und dem Stand als Wert", [e[0].get("value") for e in _ein] == ["2026-12-22", "2026-12-21", "2026-12-17", "—"])
+pruefe("der Devisen-Status geht in den Gesamtstatus ein (downgrade direkt nach dem Eintrag)",
+       HC_QUELLE.count('"name": "prices: EURUSD=X (Devisen)", "status": status, "detail": detail, "value": wert})\n'
+                       '    downgrade(status)\n') == 1)
+
 print("[Mutation]")
 echt = sl.bereinige
 sl.bereinige = lambda *a, **k: {}
@@ -1024,7 +1118,7 @@ for name, alt, neu in [
 _baum = ast.parse(HC_QUELLE)
 _teile = [ast.get_source_segment(HC_QUELLE, k) for k in _baum.body
           if isinstance(k, ast.FunctionDef)
-          and k.name in ("_sitzungen_hinterher", "bewerte_kursstand", "kursstand_spy", "kursstand_stress")]
+          and k.name in ("_sitzungen_hinterher", "bewerte_kursstand", "kursstand_spy", "kursstand_stress", "kursstand_devisen")]
 HC_TEIL = ("from datetime import date, datetime, timedelta\n\n"
            f"PRICES_MAX_AGE_SITZUNGEN = {hc.PRICES_MAX_AGE_SITZUNGEN}\n\n" + "\n\n".join(_teile))
 for name, alt, neu in [
@@ -1042,18 +1136,33 @@ for name, alt, neu in [
     ("SPY mit zwei Sitzungen Verzug noch gelb", "    return bewerte_kursstand(letzte, now_utc, True, PRICES_MAX_AGE_SITZUNGEN)\n",
      "    return bewerte_kursstand(letzte, now_utc, True, 2)\n"),
     ("Alter wird nicht gezählt", "    if alter == 0:\n", "    if True:\n"),
+    ("Devisen: Zeile von heute wird nie erwartet", "    erwartet = now_utc.date() if now_utc.hour >= 7 else now_utc.date() - timedelta(days=1)\n",
+     "    erwartet = now_utc.date() - timedelta(days=1)\n"),
+    ("Devisen: Zeile von heute schon ab 0 Uhr erwartet", "if now_utc.hour >= 7 else", "if now_utc.hour >= 0 else"),
+    ("Devisen: Zeile von heute erst ab 8 Uhr erwartet", "if now_utc.hour >= 7 else", "if now_utc.hour >= 8 else"),
+    ("Devisen: Zukunft nach UTC-Datum", '    if letzte > now_utc.astimezone(ZoneInfo("Europe/London")).date():', "    if letzte > now_utc.date():"),
+    ("Devisen: Wochenendstempel gilt", "    if letzte.weekday() >= 5:\n", "    if False:\n"),
+    ("Devisen: Zukunft gilt", '    if letzte > now_utc.astimezone(ZoneInfo("Europe/London")).date():', "    if False:"),
+    ("Devisen: Wochenende zählt als Rückstand", "             if d.weekday() < 5 and (d.month, d.day)", "             if (d.month, d.day)"),
+    ("Devisen: 25.12. zählt als Rückstand", "not in ((12, 25), (1, 1))]", "not in ((1, 1),)]"),
+    ("Devisen: 1.1. zählt als Rückstand", "not in ((12, 25), (1, 1))]", "not in ((12, 25),)]"),
+    ("Devisen: ein Tag Rückstand ist rot", "    if len(fehlt) == 1:\n", "    if False:\n"),
+    ("Devisen: jeder Rückstand ist gelb", "    if len(fehlt) == 1:\n", "    if True:\n"),
+    ("Devisen: Rückstand gilt als aktuell", "    if not fehlt:\n", "    if True:\n"),
 ]:
     if HC_TEIL.count(alt) != 1:
         pruefe(f"Mutation {name}: Anker {HC_TEIL.count(alt)}× gefunden", False)
         continue
     ns: dict = {}
     exec(compile(HC_TEIL.replace(alt, neu), "health_teil", "exec"), ns)
-    rot = health(ns["bewerte_kursstand"]) + verbraucher(ns["kursstand_spy"], ns["kursstand_stress"])
+    rot = (health(ns["bewerte_kursstand"]) + verbraucher(ns["kursstand_spy"], ns["kursstand_stress"])
+           + devisen(ns["kursstand_devisen"]))
     pruefe(f"Mutation fällt auf: {name}", bool(rot) and not all("Absturz" in x for x in rot))
 ns = {}
 exec(compile(HC_TEIL, "health_teil", "exec"), ns)
 pruefe("herausgelöste Health-Funktionen = Original (Grundlinie der Mutationen)",
-       not health(ns["bewerte_kursstand"]) and not verbraucher(ns["kursstand_spy"], ns["kursstand_stress"]))
+       not health(ns["bewerte_kursstand"]) and not verbraucher(ns["kursstand_spy"], ns["kursstand_stress"])
+       and not devisen(ns["kursstand_devisen"]))
 
 print(f"\n{'FEHLER' if fehler else 'OK'}: {len(fehler)} Fehler")
 sys.exit(1 if fehler else 0)

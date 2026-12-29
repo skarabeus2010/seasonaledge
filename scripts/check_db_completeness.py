@@ -609,7 +609,8 @@ def dim_events(ctx: dict) -> dict:
 
 # ───────────────────────── Auto-Backfill (Dispatch) ─────────────────────────
 
-def _run_script(script: str, args: list[str], timeout: int = 1800) -> bool:
+def _run_script(script: str, args: list[str], timeout: int = 1800) -> tuple[bool, str]:
+    """(Erfolg, Standardausgabe) eines Reparaturskripts."""
     cmd = [sys.executable, os.path.join(_project_dir, "scripts", script)] + args
     print(f"    → {script} {' '.join(args)}")
     try:
@@ -617,10 +618,24 @@ def _run_script(script: str, args: list[str], timeout: int = 1800) -> bool:
                            capture_output=True, text=True)
         if r.returncode != 0:
             print(f"      ⚠ rc={r.returncode}: {(r.stderr or r.stdout)[-200:]}")
-        return r.returncode == 0
+        return r.returncode == 0, r.stdout or ""
     except Exception as e:
         print(f"      ⚠ {e}")
-        return False
+        return False, ""
+
+
+def schreibwirkung(script: str, ausgabe: str) -> int | None:
+    """Zahl der Zeilen, die ein Reparaturlauf geschrieben hat; None, wenn das Skript sie nicht meldet.
+
+    `fix_missing_days` endet auch dann mit 0, wenn Yahoo für die Lücke keinen Kurs hat — der Audit zählte das als
+    „gefixt“ (^STOXX50E, RR.L: über Wochen „2 auto-gefixt“ bei unveränderten Lücken, 2026-12-29)."""
+    import re
+    if script != "fix_missing_days.py":
+        return None
+    zeile = re.findall(r"^\s*Nachgeladen:\s*(\d+)\s*$", ausgabe, re.M)
+    if not zeile:
+        return None
+    return int(zeile[-1]) + sum(int(n) for n in re.findall(r"(\d+) offene Renditen gefüllt", ausgabe))
 
 
 def run_fixes(ctx: dict) -> tuple[int, list[str], list[str]]:
@@ -630,7 +645,8 @@ def run_fixes(ctx: dict) -> tuple[int, list[str], list[str]]:
     do_fix = ctx["fix"]
     do_derived = ctx["fix_derived"]
     cap = ctx["max_fixes"]
-    fixed = 0
+    fixed = 0          # Läufe mit Schreibwirkung (oder unbekannter Wirkung bei Skripten, die sie nicht melden)
+    gelaufen = 0       # jeder gestartete Lauf zählt gegen die Obergrenze
     done: list[str] = []
     recommend: list[str] = []
 
@@ -638,13 +654,16 @@ def run_fixes(ctx: dict) -> tuple[int, list[str], list[str]]:
         return f"python scripts/{script} {' '.join(args)}"
 
     def exec_or_recommend(script, args, derived=False, run=True):
-        nonlocal fixed
+        nonlocal fixed, gelaufen
         c = cmd_str(script, args)
         gate = (do_derived if derived else do_fix)
-        if run and gate and fixed < cap:
-            if _run_script(script, args):
+        if run and gate and gelaufen < cap:
+            gelaufen += 1
+            ok, ausgabe = _run_script(script, args)
+            wirkung = schreibwirkung(script, ausgabe) if ok else None
+            if ok and wirkung != 0:
                 fixed += 1
-            done.append(c)
+            done.append(c + ("" if ok else "  # gescheitert") + ("  # ohne Wirkung: 0 Zeilen geschrieben" if wirkung == 0 else ""))
         else:
             recommend.append(c)
 
@@ -818,7 +837,7 @@ def main() -> int:
     fixed, done, recommend = run_fixes(ctx)
     ctx["fixed_count"] = fixed
     if done:
-        print(f"\n[fix] {fixed} Auto-Fixes ausgeführt")
+        print(f"\n[fix] {len(done)} Reparaturläufe, {fixed} mit Schreibwirkung")
     if recommend:
         print(f"\n[fix] {len(recommend)} empfohlene Befehle (ohne --fix/--fix-derived):")
         for c in recommend[:30]:

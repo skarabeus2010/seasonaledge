@@ -141,6 +141,31 @@ def kursstand_stress(letzte: date, now_utc: datetime) -> tuple[str, str]:
     return bewerte_kursstand(letzte, now_utc, False, 1)
 
 
+def kursstand_devisen(letzte: date, now_utc: datetime) -> tuple[str, str]:
+    """(Status, Text) für den Stand einer Devisenreihe (EURUSD=X als Stellvertreter der elf Paare).
+
+    Erwartet wird, was die Läufe geschrieben haben können: der stündliche Lauf lädt Devisen Mo–Fr 06:17–19:17 UTC,
+    der Nightly schreibt abends die Zeile des Tages. Ab 07:00 UTC muss an einem Wochentag die Zeile von heute
+    stehen, davor (Health-Lauf 05:00 UTC) die des letzten Wochentags. 25.12. und 1.1. zählen nicht (kein Handel;
+    25.12.2026 ohne Yahoo-Kurse gemessen). Ein Tag Rückstand ist gelb, mehr rot. Bis 2026-12-29 prüfte niemand
+    Devisen: der laufende Tag fehlte unbemerkt.
+    """
+    from zoneinfo import ZoneInfo
+    iso = letzte.isoformat()
+    if letzte.weekday() >= 5:
+        return "red", f"{iso} ist ein Wochenendtag — Datumsstempel prüfen"
+    if letzte > now_utc.astimezone(ZoneInfo("Europe/London")).date():      # Zeilen tragen das Londoner Datum
+        return "red", f"{iso} liegt in der Zukunft — Datumsstempel prüfen"
+    erwartet = now_utc.date() if now_utc.hour >= 7 else now_utc.date() - timedelta(days=1)
+    fehlt = [d for d in (letzte + timedelta(days=i) for i in range(1, (erwartet - letzte).days + 1))
+             if d.weekday() < 5 and (d.month, d.day) not in ((12, 25), (1, 1))]
+    if not fehlt:
+        return "green", f"Aktuell bis {iso}"
+    if len(fehlt) == 1:
+        return "yellow", f"{iso} (Zeile vom {fehlt[0].isoformat()} fehlt)"
+    return "red", f"{iso} ({len(fehlt)} Handelstage hinterher)"
+
+
 def _status(ok: bool, warn: bool = False) -> str:
     if ok:
         return "green"
@@ -458,6 +483,20 @@ def collect_health_data() -> dict:
             "value": "ERR",
         })
         downgrade("red")
+
+    # ── Check 3b: prices Frische Devisen (EURUSD=X, Mo–Fr) ────────────
+    try:
+        rows = (client.table("prices").select("date").eq("ticker", "EURUSD=X")
+                .order("date", desc=True).limit(1).execute()).data or []
+        if not rows:
+            status, detail, wert = "red", "Keine Datenzeilen", "—"
+        else:
+            wert = rows[0]["date"]
+            status, detail = kursstand_devisen(datetime.strptime(wert, "%Y-%m-%d").date(), now_utc)
+    except Exception as e:  # noqa: BLE001
+        status, detail, wert = "red", f"Query-Fehler: {str(e)[:100]}", "ERR"
+    checks.append({"name": "prices: EURUSD=X (Devisen)", "status": status, "detail": detail, "value": wert})
+    downgrade(status)
 
     # ── Check 4: Weekly Scanner-Run ───────────────────────────────────
     try:

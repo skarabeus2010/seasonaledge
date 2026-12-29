@@ -15,6 +15,7 @@ from scripts.verify_twins_mutation import (_exklusiver_lauf, _zeilenende, _atoma
 
 _WAECHTER = _ROOT / "scripts" / "verify_nightly_phasen.py"
 NR, HC, CM = "scripts/nightly_refresh.py", "scripts/daily_health_check.py", "shared/cache_manager.py"
+CDC = "scripts/check_db_completeness.py"
 
 MUTATIONEN = [
     ("Health: PHASE-Eintrag nicht rot", HC,
@@ -42,8 +43,8 @@ MUTATIONEN = [
      "        pass",
      "Haupt refresh_log scheitert"),
     ("Backfill-Abfragefehler verschluckt", NR,
-     '                backfill_fehler.append(f"{_bf_ticker}: {str(_qe)[:80]}")',
-     "                pass",
+     '            _FEHLGESCHLAGEN.append(f"Backfill log_return ({len(backfill_fehler)} Fehler, z. B. {backfill_fehler[0]})")',
+     "            pass",
      "Haupt Backfill"),
     ("Kalender-Fehler verschluckt", NR,
      '        print(f"Calendar sync failed: {e}")\n        _FEHLGESCHLAGEN.append("Calendar-Sync")',
@@ -89,6 +90,17 @@ MUTATIONEN = [
      "        if (!Array.isArray(rows)) {\n",
      "        if (!Array.isArray(rows)) { return results;\n",
      "getAll Fehlerantwort"),
+    ("Audit: wirkungsloser Lauf zählt als gefixt", CDC,
+     "            if ok and wirkung != 0:\n", "            if ok:\n", "Audit] Zählung"),
+    ("Audit: gescheiterter Lauf zählt als gefixt", CDC,
+     "            if ok and wirkung != 0:\n", "            if wirkung != 0:\n", "Audit] Zählung"),
+    ("Audit: offene Renditen zählen nicht als Wirkung", CDC,
+     '    return int(zeile[-1]) + sum(int(n) for n in re.findall(r"(\\d+) offene Renditen gefüllt", ausgabe))',
+     "    return int(zeile[-1])", "Audit] Wirkung"),
+    ("Audit: Obergrenze zählt nur Treffer", CDC,
+     "        if run and gate and gelaufen < cap:", "        if run and gate and fixed < cap:", "Audit] Obergrenze"),
+    ("Audit: Lauf ohne Wirkung nicht gekennzeichnet", CDC,
+     '("  # ohne Wirkung: 0 Zeilen geschrieben" if wirkung == 0 else "")', '""', "Audit] Kennzeichnung"),
 ]
 
 

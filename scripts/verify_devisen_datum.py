@@ -29,15 +29,25 @@ def _parser(quelle: str):
     return m._parse_yahoo_response
 
 
-def antwort(kerzen, art="CURRENCY", zone="Europe/London", koernung="1d", symbol="X"):
+def antwort(kerzen, art="CURRENCY", zone="Europe/London", koernung="1d", symbol="X", kurszeit=None, kurs="schluss",
+            stellen=4):
     """kerzen: [(UTC-Zeitpunkt, Eröffnung[, Schluss[, Hoch, Tief]])]; ohne Schluss wie bei Yahoo: close = open.
-    `None` steht für einen Wert, den Yahoo nicht liefert."""
+    `None` steht für einen Wert, den Yahoo nicht liefert. `kurszeit`/`kurs`/`stellen`: Metadaten des letzten Kurses
+    (`regularMarketTime`, `regularMarketPrice`, `priceHint`); ohne Angabe ist der Kurs der gerundete letzte Schluss."""
     o = [k[1] for k in kerzen]
     c = [k[2] if len(k) > 2 else k[1] for k in kerzen]
     grenze = lambda k, i, f: k[i] if len(k) > 4 else (f([x for x in k[1:3] if x is not None], default=None))  # noqa: E731
     meta = {"symbol": symbol, "instrumentType": art, "dataGranularity": koernung}
     if zone:
         meta["exchangeTimezoneName"] = zone
+    if kurszeit is not None:
+        meta["regularMarketTime"] = int(kurszeit.timestamp()) if isinstance(kurszeit, dt.datetime) else kurszeit
+        if kurs == "schluss":
+            kurs = round(c[-1], 4) if c[-1] is not None else 1.0
+        if kurs is not None:
+            meta["regularMarketPrice"] = kurs
+        if stellen is not None:
+            meta["priceHint"] = stellen
     return {"chart": {"result": [{"meta": meta, "timestamp": [int(k[0].timestamp()) for k in kerzen], "indicators": {
         "quote": [{"open": o, "high": [grenze(k, 3, max) for k in kerzen], "low": [grenze(k, 4, min) for k in kerzen], "close": c,
                    "volume": [0] * len(o)}]}}]}}
@@ -55,7 +65,7 @@ def pruefe(parse) -> list[str]:
             df = parse(antwort(kerzen, **kw))
             ist = [(i.strftime("%Y-%m-%d"), float(c)) for i, c in zip(df.index, df["Close"])]
         except Exception as e:  # noqa: BLE001
-            ist = f"{type(e).__name__}"
+            ist = f"[Ausnahme] {type(e).__name__}"
         if ist != erwartet:
             f.append(f"{name}: {ist} statt {erwartet}")
 
@@ -84,7 +94,47 @@ def pruefe(parse) -> list[str]:
     soll("Sonntagabend verworfen", [(u(2026, 12, 25, 21), 1.0, 1.1), (u(2026, 12, 27, 22, 3), 2.0)], [("2026-12-25", 1.1)])
     soll("Samstag verworfen", [(u(2026, 12, 18, 21), 1.0, 1.1), (u(2026, 12, 19, 22), 2.0)], [("2026-12-18", 1.1)])
     soll("zwei Stände eines Tages", [(u(2026, 7, 5, 23), 1.0), (u(2026, 7, 6, 14), 1.0, 2.0)], [("2026-07-06", 2.0)])
-    soll("ohne Zeitzone", [(u(2026, 7, 5, 23), 1.0)], "ValueError", zone=None)
+    soll("ohne Zeitzone", [(u(2026, 7, 5, 23), 1.0)], "[Ausnahme] ValueError", zone=None)
+    # Laufende Kerze mit 0-Uhr-Stempel (EURUSD=X, Rohdaten 29.12.2026 11:13 UTC): der Tag zählt, wenn der letzte Kurs
+    # von diesem Tag stammt UND der Schluss der Kerze dieser Kurs ist. Der 24.12. entfällt (Eröffnung des 25.12.
+    # fehlt), der 25.12. schließt mit der Eröffnung des 28.12., der 28.12. mit der des 29.12.
+    roh = [(u(2026, 12, 23), 1.07032, 1.07030, 1.07055, 1.06646), (u(2026, 12, 24), 1.06735, 1.06746, 1.07193, 1.06732),
+           (u(2026, 12, 25), None, None, None, None), (u(2026, 12, 28), 1.06974, 1.06984, 1.07111, 1.06680),
+           (u(2026, 12, 29), 1.06746, 1.06860, 1.06872, 1.06644)]
+    lauf = [("2026-12-23", 1.06735), ("2026-12-25", 1.06974), ("2026-12-28", 1.06746), ("2026-12-29", 1.06860)]
+    heute = u(2026, 12, 29, 11, 12, 42)
+    soll("laufender Tag mit 0-Uhr-Stempel", roh, lauf, kurszeit=heute, kurs=1.0686, symbol="EURUSD=X")
+    soll("letzter Kurs vom Vortag: Kerze ist fertig", roh, lauf[:3], kurszeit=u(2026, 12, 28, 23, 59, 50), kurs=1.0686)
+    soll("Kurszeit fehlt: Kerze ist fertig", roh, lauf[:3])
+    for name, zeit in (("Text", "heute"), ("NaN", float("nan")), ("außerhalb des Bereichs", 10 ** 18), ("0", 0)):
+        soll(f"Kurszeit {name}: Kerze ist fertig", roh, lauf[:3], kurszeit=zeit, kurs=1.0686)
+    # Schluss ≠ letzter Kurs: die Kerze ist fertig (zurückgesetzter Schluss), auch wenn die Kurszeit den Tag nennt
+    soll("Schluss ist nicht der letzte Kurs: Kerze ist fertig", roh, lauf[:3], kurszeit=heute, kurs=1.0652)
+    soll("letzter Kurs fehlt: Kerze ist fertig", roh, lauf[:3], kurszeit=heute, kurs=None)
+    soll("letzter Kurs unbrauchbar: Kerze ist fertig", roh, lauf[:3], kurszeit=heute, kurs="1,0686")
+    soll("Rundungsstellen fehlen: Kerze ist fertig", roh, lauf[:3], kurszeit=heute, kurs=1.0686, stellen=None)
+    soll("Rundung: 1,06860 ist auf 4 Stellen 1,0686", roh, lauf, kurszeit=heute, kurs=1.0686)
+    soll("Rundung: 1,0687 ist nicht der Schluss 1,06860", roh, lauf[:3], kurszeit=heute, kurs=1.0687)
+    soll("Rundung: auf 3 Stellen ist 1,069 der Schluss 1,06860", roh, lauf, kurszeit=heute, kurs=1.069, stellen=3)
+    jpy = [(u(2026, 12, 28), 162.657), (u(2026, 12, 29), 162.657, 162.71800231933594)]
+    soll("Yen: Kurs mit drei Nachkommastellen", jpy, [("2026-12-28", 162.657), ("2026-12-29", 162.71800231933594)],
+         kurszeit=heute, kurs=162.718)
+    # Sommer: 23:30 UTC ist in London schon der Folgetag; die Kerze vom 6.7. (Stempel 5.7. 23 Uhr UTC) läuft nicht mehr
+    so = [(u(2026, 7, 2, 23), 1.0), (u(2026, 7, 5, 23), 2.0, 2.5)]
+    soll("Sommer: Kurszeit in Londoner Zeit, gleicher Tag", so, [("2026-07-03", 2.0), ("2026-07-06", 2.5)],
+         kurszeit=u(2026, 7, 6, 22, 59))
+    soll("Sommer: Kurszeit in Londoner Zeit, Folgetag", so, [("2026-07-03", 2.0)], kurszeit=u(2026, 7, 6, 23, 30))
+    # Wochenende: Kurszeit nennt den Freitag. Trägt die Freitagskerze den letzten Kurs, zählt sie; ist ihr Schluss
+    # zurückgesetzt (≈ Eröffnung), wartet der Freitag auf die Montagseröffnung und die Zeile in prices bleibt
+    wo = [(u(2026, 12, 17), 1.0), (u(2026, 12, 18), 2.0, 2.5), (u(2026, 12, 19), 2.6)]
+    soll("Samstag, Freitagskerze trägt den letzten Kurs", wo, [("2026-12-17", 2.0), ("2026-12-18", 2.5)],
+         kurszeit=u(2026, 12, 18, 21, 59), kurs=2.5)
+    soll("Samstag, Freitagsschluss zurückgesetzt: Freitag wartet",
+         [(u(2026, 12, 17), 1.0), (u(2026, 12, 18), 2.0, 2.0001), (u(2026, 12, 19), 2.6)], [("2026-12-17", 2.0)],
+         kurszeit=u(2026, 12, 18, 21, 59), kurs=2.5)
+    soll("Sonntagabend, neuer Kurs: Freitag wartet", wo, [("2026-12-17", 2.0)], kurszeit=u(2026, 12, 20, 22, 5), kurs=2.5)
+    soll("laufende 0-Uhr-Kerze ohne Kurs entfällt", [(u(2026, 12, 7), 1.0), (u(2026, 12, 8), 1.01, None)],
+         [("2026-12-07", 1.01)], kurszeit=u(2026, 12, 8, 9))
     # Lücken (Codex A1, 2026-12-28): Schluss nur aus der Eröffnung des direkt folgenden Handelstags
     fr, mo, di, mi, do = (u(2026, 12, t) for t in (4, 7, 8, 9, 10))
     soll("Kerze ohne Schluss: Eröffnung zählt", [(fr, .99), (mo, 1.0), (di, 1.01, None), (mi, 1.03), (do, 1.05)],
@@ -322,7 +372,7 @@ MUTATIONEN = [
     ("Ersatzkurs greift nicht", '            df.loc[i, "Open"] = kurs\n', ''),
     ("Yahoo-Kürzel unbekannt", '_YAHOO_ALIAS.get(symbol, symbol)', 'symbol'),
     ("falsches Hoch bleibt", 'if abs(df.loc[i, spalte] / kurs - 1) > 0.02:', 'if False:'),
-    ("bleibt in UTC", '.tz_convert(zone)', ''),
+    ("bleibt in UTC", '.tz_convert(zone).tz_localize(None)', '.tz_localize(None)'),
     ("Wochenende bleibt", 'df.index.day_of_week < 5', 'df.index.day_of_week < 7'),
     ("Samstag bleibt", 'df.index.day_of_week < 5', 'df.index.day_of_week < 6'),
     ("erster Stand gewinnt", 'normalize().duplicated(keep="last")', 'normalize().duplicated(keep="first")'),
@@ -330,7 +380,17 @@ MUTATIONEN = [
     ("Stand ohne Kurs verdrängt den gültigen", '    df = df[(hat | ~hat.groupby(tag).transform("any")).to_numpy()]\n', ''),
     ("Schluss = Eröffnung", 'df["Close"] = df["Open"].shift(-1)', 'df["Close"] = df["Open"]'),
     ("laufende Kerze entfällt", '    if laufend:\n', '    if False:\n'),
-    ("letzte Kerze gilt immer als laufend", 'laufend = df.index[-1] != df.index[-1].normalize()', 'laufend = True'),
+    ("letzte Kerze gilt immer als laufend", 'laufend = df.index[-1] != df.index[-1].normalize() or', 'laufend = True or'),
+    ("laufend nur über den Zeitstempel", ' or _laeuft_noch(meta, zone, df.index[-1].date(), letzter)', ''),
+    ("laufend nur über die Metadaten", 'laufend = df.index[-1] != df.index[-1].normalize() or ', 'laufend = '),
+    ("Kurszeit in UTC statt Anbieterzone", 'timezone.utc)).tz_convert(zone).date()', 'timezone.utc)).date()'),
+    ("Kurstag wird nicht verglichen", 'return kurstag == tag and abs(', 'return abs('),
+    ("Schluss wird nicht mit dem letzten Kurs verglichen", 'return kurstag == tag and abs(schluss - meta["regularMarketPrice"]) <= 0.5 * 10 ** -meta["priceHint"] + 1e-9',
+     'return kurstag == tag'),
+    ("Rundungsstellen fest 4", '10 ** -meta["priceHint"]', '10 ** -4'),
+    ("ganze statt halbe letzte Stelle", '<= 0.5 * 10 **', '<= 1.5 * 10 **'),
+    ("unbrauchbare Metadaten gelten als laufend", '    except (KeyError, TypeError, ValueError, OverflowError, OSError):\n        return False',
+     '    except (KeyError, TypeError, ValueError, OverflowError, OSError):\n        return True'),
     ("Hoch nicht erweitert", 'df[["High", "Open", "Close"]].max(axis=1)', 'df["High"]'),
     ("Tief nicht erweitert", 'df[["Low", "Open", "Close"]].min(axis=1)', 'df["Low"]'),
     ("Hoch ohne Eröffnung", 'df[["High", "Open", "Close"]]', 'df[["High", "Close"]]'),
@@ -352,11 +412,14 @@ def main() -> int:
     for name, alt, neu in MUTATIONEN:
         if QUELLE.count(alt) != 1:
             fehler.append(f"Mutation {name}: Anker {QUELLE.count(alt)}× gefunden")
-        elif not pruefe(_parser(QUELLE.replace(alt, neu))):
-            fehler.append(f"Mutation unbemerkt: {name}")
+        else:
+            # Eine Ausnahme ist kein Nachweis: es zählt nur ein abweichendes ERGEBNIS
+            rot = [x for x in pruefe(_parser(QUELLE.replace(alt, neu))) if ": [Ausnahme]" not in x.split(" statt ")[0]]
+            if not rot:
+                fehler.append(f"Mutation unbemerkt: {name}")
     for x in fehler:
         print("FEHL", x)
-    print(f"verify_devisen_datum: {'DURCHGEFALLEN' if fehler else 'BESTANDEN'} (27 Parserfälle, Plan, Schreiben, Anwenden, {len(MUTATIONEN)} Mutationen)")
+    print(f"verify_devisen_datum: {'DURCHGEFALLEN' if fehler else 'BESTANDEN'} (47 Parserfälle, Plan, Schreiben, Anwenden, {len(MUTATIONEN)} Mutationen)")
     return 1 if fehler else 0
 
 

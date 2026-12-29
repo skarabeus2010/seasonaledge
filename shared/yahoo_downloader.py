@@ -6,7 +6,7 @@ import requests
 import pandas as pd
 import numpy as np
 import streamlit as st
-from datetime import datetime, date
+from datetime import datetime, date, timezone
 
 _HEADERS = {
     "User-Agent": (
@@ -121,6 +121,21 @@ def _devisen_ersatz(df: pd.DataFrame, symbol: str) -> pd.DataFrame:
     return df
 
 
+def _laeuft_noch(meta: dict, zone: str, tag, schluss) -> bool:
+    """Ist die 0-Uhr-Kerze von `tag` die laufende, ihr `schluss` also der letzte Kurs?
+
+    Zwei Belege aus den Metadaten, beide nötig: der letzte Kurs (`regularMarketTime`, Anbieterzone) stammt von
+    diesem Tag, UND der Schluss der Kerze ist dieser letzte Kurs (`regularMarketPrice`, auf `priceHint` Stellen
+    gerundet — 29.12.2026 bei allen elf Paaren so gemessen). Das Datum allein genügt nicht: am Wochenende nennt die
+    Kurszeit weiter den Freitag, und eine fertige Kerze trägt als Schluss etwa ihre Eröffnung (Codex, 2026-12-29).
+    Fehlt ein Beleg oder ist er unbrauchbar, gilt die Kerze als fertig."""
+    try:
+        kurstag = pd.Timestamp(datetime.fromtimestamp(meta["regularMarketTime"], timezone.utc)).tz_convert(zone).date()
+        return kurstag == tag and abs(schluss - meta["regularMarketPrice"]) <= 0.5 * 10 ** -meta["priceHint"] + 1e-9
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return False
+
+
 def _devisen_tage(df: pd.DataFrame, meta: dict) -> pd.DataFrame:
     """Tageskerzen von Devisen richtigstellen: Londoner Datum, nur Mo–Fr, echter Schlusskurs.
 
@@ -129,8 +144,10 @@ def _devisen_tage(df: pd.DataFrame, meta: dict) -> pd.DataFrame:
     3. Schluss: seit etwa 2009 trägt eine fertige Kerze als `close` den Eröffnungskurs desselben Tages (EURCHF
        15.01.2015: close 1,2008 bei Tief 0,8643). Der echte Schluss ist die Eröffnung der nächsten Kerze. Bis 2008
        sind beide gleich, die Regel gilt deshalb für alle Jahre. Gegen die EZB-Kurse geprüft (2026-12-28).
-       Nur die laufende Kerze (Zeitstempel ≠ 0 Uhr) trägt einen echten letzten Kurs. Eine fertige letzte Kerze ohne
-       Nachfolger hat keinen bekannten Schluss und entfällt.
+       Nur die laufende Kerze trägt einen echten letzten Kurs. Laufend ist die letzte Kerze, wenn ihr Zeitstempel
+       nicht auf 0 Uhr steht ODER die Metadaten sie als laufend belegen (`_laeuft_noch`): Yahoo stempelt auch die
+       laufende Kerze mit 0 Uhr (29.12.2026 — der Tag fehlte dadurch bis zur Eröffnung des nächsten). Eine fertige
+       letzte Kerze ohne Nachfolger hat keinen bekannten Schluss und entfällt.
     4. Lücke: als Schluss gilt nur die Eröffnung des DIREKT folgenden Handelstags. Fehlt dessen Kerze oder ihre
        Eröffnung, ist der Schluss unbekannt und der Tag entfällt (die Zeile in `prices` bleibt, wie sie ist). Früher
        rückte die Eröffnung eines späteren Tages nach: der Vortag trug dann die Bewegung zweier Tage (Codex A1).
@@ -157,8 +174,8 @@ def _devisen_tage(df: pd.DataFrame, meta: dict) -> pd.DataFrame:
         return df
     df["Open"] = erste.reindex(df.index.normalize()).to_numpy()
     df = _devisen_ersatz(df, str(meta.get("symbol")))
-    laufend = df.index[-1] != df.index[-1].normalize()
     letzter = df["Close"].iloc[-1]
+    laufend = df.index[-1] != df.index[-1].normalize() or _laeuft_noch(meta, zone, df.index[-1].date(), letzter)
 
     def folgetag(tag):
         tag += timedelta(days=1)
