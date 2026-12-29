@@ -152,6 +152,7 @@ def _devisen_tage(df: pd.DataFrame, meta: dict) -> pd.DataFrame:
        Eröffnung, ist der Schluss unbekannt und der Tag entfällt (die Zeile in `prices` bleibt, wie sie ist). Früher
        rückte die Eröffnung eines späteren Tages nach: der Vortag trug dann die Bewegung zweier Tage (Codex A1).
        Die Funktion bekommt deshalb auch Kerzen ohne `Close`: deren Eröffnung ist der Schluss des Vortags.
+       Eine Kerze ganz ohne Kurse zählt wie eine fehlende: sie bekommt keine Zeile, ihr Vortag keinen Schluss.
     Freitags enthält der Schluss damit auch die Bewegung bis Montag 0 Uhr. Hoch/Tief umschließen Eröffnung und Schluss.
     """
     from datetime import timedelta
@@ -163,6 +164,14 @@ def _devisen_tage(df: pd.DataFrame, meta: dict) -> pd.DataFrame:
     df.index = df.index.tz_localize("UTC").tz_convert(zone).tz_localize(None)
     df.index.name = "Date"
     df = df[df.index.day_of_week < 5]
+    if df.empty:
+        return df
+    # Tag der jüngsten Wochentagskerze, auch wenn sie gleich als leer entfällt. Wochenendstände zählen hier nicht:
+    # die Freitagskerze bleibt bis zur Montagseröffnung der vorläufige Stand (wie bisher, Codex A7)
+    juengster = df.index[-1].date()
+    # Kerze ganz ohne Kurse (25.12., 1.1., Datenausfall): kein Tag mit Schluss. Sie bekam sonst als Schluss die
+    # nächste Eröffnung und eine Zeile ohne Eröffnung, an Feiertagen also eine Phantomzeile (2026-12-29).
+    df = df[(df["Open"].notna() | df["Close"].notna()).to_numpy()]
     # Mehrere Stände eines Tages: der letzte MIT Kurs gilt (ein späterer Stand ohne Close verdrängte sonst den
     # gültigen Intraday-Kurs, Codex R2-3); die Eröffnung bleibt die erste bekannte (Kerze von 0 Uhr)
     tag = df.index.normalize()
@@ -175,7 +184,10 @@ def _devisen_tage(df: pd.DataFrame, meta: dict) -> pd.DataFrame:
     df["Open"] = erste.reindex(df.index.normalize()).to_numpy()
     df = _devisen_ersatz(df, str(meta.get("symbol")))
     letzter = df["Close"].iloc[-1]
-    laufend = df.index[-1] != df.index[-1].normalize() or _laeuft_noch(meta, zone, df.index[-1].date(), letzter)
+    # Laufen kann nur die Kerze des jüngsten Tages: folgt ihr eine leere Kerze, ist der Tag vorbei und sein
+    # Intraday-Stand kein Schluss (Codex R3, 2026-12-29)
+    laufend = df.index[-1].date() == juengster and (
+        df.index[-1] != df.index[-1].normalize() or _laeuft_noch(meta, zone, juengster, letzter))
 
     def folgetag(tag):
         tag += timedelta(days=1)

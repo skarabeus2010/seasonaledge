@@ -44,20 +44,28 @@ def plane(ticker: str, db: list[dict], yahoo: dict[str, dict], bis: str) -> dict
     # Eine Sommerzeile vor dem ersten Yahoo-Tag kann dessen verschobene Kerze sein (Sonntag vor dem ersten Montag)
     # Alter Bestand trägt den Schluss oder (seit etwa 2009) die Eröffnung der Folgekerze
     gleich = lambda z, t: any(abs(z["close"] / yahoo[t][f] - 1) < 1e-4 for f in ("open", "close") if yahoo[t].get(f))  # noqa: E731
+    # Nur eine Wochenendzeile: eine Wochentagszeile vor dem ersten Yahoo-Tag bleibt unangetastet (Codex R3, 2026-12-29)
     rand = {z["date"] for z in alle if z["date"] < ab and z["date"] >= (date.fromisoformat(ab) - timedelta(days=1)).isoformat()
-            and gleich(z, ab)}
+            and _wochentag(z["date"]) > 4 and gleich(z, ab)}
     alt = {z["date"]: z for z in alle if (ab <= z["date"] <= bis) or z["date"] in rand}
     davor = [z for z in alle if z["date"] < ab and z["date"] not in rand]
 
-    loeschen, nur_db = [], []
-    for d, z in alt.items():
+    # Eine Wochentagszeile ohne Yahoo-Tag bleibt (`nur_db`): Yahoo kennt ihren Schluss nicht (Lückenregel: der
+    # Folgetag fehlt oder trägt keine Kurse) oder führt den Tag nicht. Bis 2026-12-29 galt sie als „verschoben“ und
+    # wurde gelöscht, wenn ihr Kurs der nächsten Yahoo-Eröffnung glich — das trifft seit der Reparatur vom 28.12.
+    # (Londoner Datum im Bestand) genau die Tage vor einer Lücke.
+    loeschen, nur_db, grund = [], [], {}
+    for d in alt:
         if d in yahoo:
             continue
-        folge = next((t for t in y_tage if t > d), None)
-        verschoben = folge is not None and gleich(z, folge)
-        (loeschen if d < ab or _wochentag(d) > 4 or verschoben else nur_db).append(d)
+        if _wochentag(d) > 4:
+            loeschen.append(d)
+            grund[d] = "Wochenende"
+        else:
+            nur_db.append(d)
 
     tage = sorted(set(y_tage) | set(nur_db))
+    grund.update({d: "Yahoo-Tag ohne Zeile in prices" for d in y_tage if d not in alt})
     nummern = dict(zip(tage, tdom_tdoy_fuer_ticker(ticker, tage)))
     ziel, vor = [], (davor[-1]["close"] if davor else None)
     for d in tage:
@@ -73,7 +81,7 @@ def plane(ticker: str, db: list[dict], yahoo: dict[str, dict], bis: str) -> dict
         vor = k["close"]
     # Die erste Zeile nach dem Stichtag (laufender Tag) rechnet weiter gegen ihren Vortag und bleibt unberührt.
     return {"ticker": ticker, "ab": ab, "bis": bis, "alt": list(alt.values()), "ziel": ziel,
-            "loeschen": sorted(loeschen), "nur_db": sorted(nur_db),
+            "loeschen": sorted(loeschen), "nur_db": sorted(nur_db), "grund": grund,
             "wochenende_vor_yahoo": sum(_wochentag(z["date"]) > 4 for z in davor)}
 
 

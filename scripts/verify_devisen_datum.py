@@ -96,25 +96,26 @@ def pruefe(parse) -> list[str]:
     soll("zwei Stände eines Tages", [(u(2026, 7, 5, 23), 1.0), (u(2026, 7, 6, 14), 1.0, 2.0)], [("2026-07-06", 2.0)])
     soll("ohne Zeitzone", [(u(2026, 7, 5, 23), 1.0)], "[Ausnahme] ValueError", zone=None)
     # Laufende Kerze mit 0-Uhr-Stempel (EURUSD=X, Rohdaten 29.12.2026 11:13 UTC): der Tag zählt, wenn der letzte Kurs
-    # von diesem Tag stammt UND der Schluss der Kerze dieser Kurs ist. Der 24.12. entfällt (Eröffnung des 25.12.
-    # fehlt), der 25.12. schließt mit der Eröffnung des 28.12., der 28.12. mit der des 29.12.
+    # von diesem Tag stammt UND der Schluss der Kerze dieser Kurs ist. Die Kerze vom 25.12. trägt keine Kurse: sie
+    # bekommt keine Zeile, und der 24.12. hat damit keinen bekannten Schluss. Der 28.12. schließt mit der Eröffnung
+    # des 29.12.
     roh = [(u(2026, 12, 23), 1.07032, 1.07030, 1.07055, 1.06646), (u(2026, 12, 24), 1.06735, 1.06746, 1.07193, 1.06732),
            (u(2026, 12, 25), None, None, None, None), (u(2026, 12, 28), 1.06974, 1.06984, 1.07111, 1.06680),
            (u(2026, 12, 29), 1.06746, 1.06860, 1.06872, 1.06644)]
-    lauf = [("2026-12-23", 1.06735), ("2026-12-25", 1.06974), ("2026-12-28", 1.06746), ("2026-12-29", 1.06860)]
+    lauf = [("2026-12-23", 1.06735), ("2026-12-28", 1.06746), ("2026-12-29", 1.06860)]
     heute = u(2026, 12, 29, 11, 12, 42)
     soll("laufender Tag mit 0-Uhr-Stempel", roh, lauf, kurszeit=heute, kurs=1.0686, symbol="EURUSD=X")
-    soll("letzter Kurs vom Vortag: Kerze ist fertig", roh, lauf[:3], kurszeit=u(2026, 12, 28, 23, 59, 50), kurs=1.0686)
-    soll("Kurszeit fehlt: Kerze ist fertig", roh, lauf[:3])
+    soll("letzter Kurs vom Vortag: Kerze ist fertig", roh, lauf[:2], kurszeit=u(2026, 12, 28, 23, 59, 50), kurs=1.0686)
+    soll("Kurszeit fehlt: Kerze ist fertig", roh, lauf[:2])
     for name, zeit in (("Text", "heute"), ("NaN", float("nan")), ("außerhalb des Bereichs", 10 ** 18), ("0", 0)):
-        soll(f"Kurszeit {name}: Kerze ist fertig", roh, lauf[:3], kurszeit=zeit, kurs=1.0686)
+        soll(f"Kurszeit {name}: Kerze ist fertig", roh, lauf[:2], kurszeit=zeit, kurs=1.0686)
     # Schluss ≠ letzter Kurs: die Kerze ist fertig (zurückgesetzter Schluss), auch wenn die Kurszeit den Tag nennt
-    soll("Schluss ist nicht der letzte Kurs: Kerze ist fertig", roh, lauf[:3], kurszeit=heute, kurs=1.0652)
-    soll("letzter Kurs fehlt: Kerze ist fertig", roh, lauf[:3], kurszeit=heute, kurs=None)
-    soll("letzter Kurs unbrauchbar: Kerze ist fertig", roh, lauf[:3], kurszeit=heute, kurs="1,0686")
-    soll("Rundungsstellen fehlen: Kerze ist fertig", roh, lauf[:3], kurszeit=heute, kurs=1.0686, stellen=None)
+    soll("Schluss ist nicht der letzte Kurs: Kerze ist fertig", roh, lauf[:2], kurszeit=heute, kurs=1.0652)
+    soll("letzter Kurs fehlt: Kerze ist fertig", roh, lauf[:2], kurszeit=heute, kurs=None)
+    soll("letzter Kurs unbrauchbar: Kerze ist fertig", roh, lauf[:2], kurszeit=heute, kurs="1,0686")
+    soll("Rundungsstellen fehlen: Kerze ist fertig", roh, lauf[:2], kurszeit=heute, kurs=1.0686, stellen=None)
     soll("Rundung: 1,06860 ist auf 4 Stellen 1,0686", roh, lauf, kurszeit=heute, kurs=1.0686)
-    soll("Rundung: 1,0687 ist nicht der Schluss 1,06860", roh, lauf[:3], kurszeit=heute, kurs=1.0687)
+    soll("Rundung: 1,0687 ist nicht der Schluss 1,06860", roh, lauf[:2], kurszeit=heute, kurs=1.0687)
     soll("Rundung: auf 3 Stellen ist 1,069 der Schluss 1,06860", roh, lauf, kurszeit=heute, kurs=1.069, stellen=3)
     jpy = [(u(2026, 12, 28), 162.657), (u(2026, 12, 29), 162.657, 162.71800231933594)]
     soll("Yen: Kurs mit drei Nachkommastellen", jpy, [("2026-12-28", 162.657), ("2026-12-29", 162.71800231933594)],
@@ -135,6 +136,21 @@ def pruefe(parse) -> list[str]:
     soll("Sonntagabend, neuer Kurs: Freitag wartet", wo, [("2026-12-17", 2.0)], kurszeit=u(2026, 12, 20, 22, 5), kurs=2.5)
     soll("laufende 0-Uhr-Kerze ohne Kurs entfällt", [(u(2026, 12, 7), 1.0), (u(2026, 12, 8), 1.01, None)],
          [("2026-12-07", 1.01)], kurszeit=u(2026, 12, 8, 9))
+    # Kerze ganz ohne Kurse (Feiertag, Datenausfall) zählt wie eine fehlende; eine mit nur einem Kurs bleibt ein Tag
+    soll("Kerze ohne jeden Kurs: keine Zeile, Vortag ohne Schluss",
+         [(u(2026, 12, 30), 1.0), (u(2026, 12, 31), 1.1), (u(2027, 1, 1), None, None, None, None), (u(2027, 1, 4), 1.3),
+          (u(2027, 1, 5), 1.4)], [("2026-12-30", 1.1), ("2027-01-04", 1.4)])
+    soll("Kerze nur mit Hoch/Tief: keine Zeile",
+         [(u(2026, 12, 31), 1.1), (u(2027, 1, 1), None, None, 1.2, 1.2), (u(2027, 1, 4), 1.3), (u(2027, 1, 5), 1.4)],
+         [("2027-01-04", 1.4)])
+    # Intraday-Stand von gestern, die Kerze von heute trägt keine Kurse: gestern läuft nicht mehr, sein Stand von
+    # 14 Uhr ist kein Schluss (Codex R3) — auch wenn die Kurszeit zu dem Stand passt
+    soll("Intraday-Stand vor einer leeren Kerze ist kein Schluss",
+         [(u(2026, 12, 4), .99), (u(2026, 12, 7), 1.0), (u(2026, 12, 7, 14), 1.0, 1.04), (u(2026, 12, 8), None, None, None, None)],
+         [("2026-12-04", 1.0)], kurszeit=u(2026, 12, 8, 9), kurs=1.04)
+    soll("0-Uhr-Stand vor einer leeren Kerze ist kein Schluss",
+         [(u(2026, 12, 4), .99), (u(2026, 12, 7), 1.0, 1.04), (u(2026, 12, 8), None, None, None, None)],
+         [("2026-12-04", 1.0)], kurszeit=u(2026, 12, 8, 9), kurs=1.04)
     # Lücken (Codex A1, 2026-12-28): Schluss nur aus der Eröffnung des direkt folgenden Handelstags
     fr, mo, di, mi, do = (u(2026, 12, t) for t in (4, 7, 8, 9, 10))
     soll("Kerze ohne Schluss: Eröffnung zählt", [(fr, .99), (mo, 1.0), (di, 1.01, None), (mi, 1.03), (do, 1.05)],
@@ -155,6 +171,9 @@ def pruefe(parse) -> list[str]:
     # Codex R2-3: ein letzter Stand ohne Kurs verdrängt den gültigen Intraday-Kurs nicht
     soll("letzter Stand ohne Kurs: der Stand davor gilt",
          [(fr, .99), (mo, 1.02), (u(2026, 12, 7, 12), 1.02, 1.04), (u(2026, 12, 7, 14), None, None)],
+         [("2026-12-04", 1.02), ("2026-12-07", 1.04)])
+    soll("letzter Stand mit Eröffnung, ohne Kurs: der Stand davor gilt",
+         [(fr, .99), (mo, 1.02), (u(2026, 12, 7, 12), 1.02, 1.04), (u(2026, 12, 7, 14), 1.03, None)],
          [("2026-12-04", 1.02), ("2026-12-07", 1.04)])
     try:
         d = parse(antwort([(u(2015, 1, 15), 1.2), (u(2015, 1, 16), 0.9), (u(2015, 1, 19), 1.0)]))
@@ -209,11 +228,20 @@ def pruefe_plan() -> list[str]:
         f.append("Plan: Renditen summieren nicht zum Kursverhältnis")
     if p["nur_db"] != ["2026-12-25"]:
         f.append(f"Plan: nur DB {p['nur_db']}")
-    # Verschobene Zeile an einem Wochentag, den Yahoo nicht führt: löschen, nicht behalten
+    # Wochentag ohne Yahoo-Schluss (Lückenregel): die Zeile bleibt, auch wenn ihr Kurs der nächsten Eröffnung gleicht.
+    # Bis 2026-12-29 galt sie dann als „verschoben“ und wurde gelöscht (211 Zeilen im Probelauf vom 28.12.).
     y2 = {"2026-07-06": y["2026-07-06"], "2026-07-08": dict(open=1.2, high=1.2, low=1.2, close=1.2, volume=0)}
     p2 = plane("EURUSD=X", db[:3], y2, bis="2026-07-08")
-    if "2026-07-07" not in p2["loeschen"]:
-        f.append(f"Plan: verschobene Wochentagszeile behalten {p2}")
+    z2 = {z["date"]: z for z in p2["ziel"]}
+    if p2["loeschen"] != ["2026-07-05"] or p2["nur_db"] != ["2026-07-07"] or z2.get("2026-07-07", {}).get("close") != 1.2:
+        f.append(f"Plan: Wochentag ohne Yahoo-Schluss nicht behalten {p2['loeschen']} {p2['nur_db']}")
+    if p2.get("grund", {}).get("2026-07-05") != "Wochenende" or set(p2.get("grund", {})) != {"2026-07-05", "2026-07-08"}:
+        f.append(f"Plan: Gründe für Löschen/Neu fehlen {p2.get('grund')}")
+    # Wochentagszeile am Tag vor dem ersten Yahoo-Tag mit gleichem Kurs: bleibt außerhalb des Plans (Codex R3)
+    db4 = [dict(db[0], date="2026-07-07", close=1.2), dict(db[0], date="2026-07-08", close=1.25, log_return=0)]
+    p4 = plane("EURUSD=X", db4, {"2026-07-08": dict(open=1.2, high=1.3, low=1.2, close=1.3, volume=0)}, bis="2026-07-08")
+    if p4["loeschen"] or [z["date"] for z in p4["alt"]] != ["2026-07-08"] or [z["date"] for z in p4["ziel"]] != ["2026-07-08"]:
+        f.append(f"Plan: Wochentag vor dem ersten Yahoo-Tag angefasst {p4['loeschen']} {[z['date'] for z in p4['alt']]}")
     # Laufender Tag bleibt außerhalb des Plans
     p3 = plane("EURUSD=X", db, y, bis="2026-12-24")
     if any(z["date"] > "2026-12-24" for z in p3["ziel"]) or any(d > "2026-12-24" for d in p3["loeschen"]):
@@ -375,14 +403,18 @@ MUTATIONEN = [
     ("bleibt in UTC", '.tz_convert(zone).tz_localize(None)', '.tz_localize(None)'),
     ("Wochenende bleibt", 'df.index.day_of_week < 5', 'df.index.day_of_week < 7'),
     ("Samstag bleibt", 'df.index.day_of_week < 5', 'df.index.day_of_week < 6'),
+    ("Kerze ohne Kurse bleibt ein Tag", '    df = df[(df["Open"].notna() | df["Close"].notna()).to_numpy()]\n', ''),
+    ("Kerze ohne Schluss zählt als leer", 'df = df[(df["Open"].notna() | df["Close"].notna()).to_numpy()]', 'df = df[df["Close"].notna().to_numpy()]'),
+    ("Kerze ohne Eröffnung zählt als leer", 'df = df[(df["Open"].notna() | df["Close"].notna()).to_numpy()]', 'df = df[df["Open"].notna().to_numpy()]'),
     ("erster Stand gewinnt", 'normalize().duplicated(keep="last")', 'normalize().duplicated(keep="first")'),
     ("kleinste statt erster Eröffnung", 'erste = df["Open"].groupby(tag).first()', 'erste = df["Open"].groupby(tag).min()'),
     ("Stand ohne Kurs verdrängt den gültigen", '    df = df[(hat | ~hat.groupby(tag).transform("any")).to_numpy()]\n', ''),
     ("Schluss = Eröffnung", 'df["Close"] = df["Open"].shift(-1)', 'df["Close"] = df["Open"]'),
     ("laufende Kerze entfällt", '    if laufend:\n', '    if False:\n'),
-    ("letzte Kerze gilt immer als laufend", 'laufend = df.index[-1] != df.index[-1].normalize() or', 'laufend = True or'),
-    ("laufend nur über den Zeitstempel", ' or _laeuft_noch(meta, zone, df.index[-1].date(), letzter)', ''),
-    ("laufend nur über die Metadaten", 'laufend = df.index[-1] != df.index[-1].normalize() or ', 'laufend = '),
+    ("letzte Kerze gilt immer als laufend", 'df.index[-1] != df.index[-1].normalize() or', 'True or'),
+    ("Kerze vor einer leeren gilt als laufend", 'laufend = df.index[-1].date() == juengster and (', 'laufend = ('),
+    ("laufend nur über den Zeitstempel", ' or _laeuft_noch(meta, zone, juengster, letzter))', ')'),
+    ("laufend nur über die Metadaten", '        df.index[-1] != df.index[-1].normalize() or ', '        '),
     ("Kurszeit in UTC statt Anbieterzone", 'timezone.utc)).tz_convert(zone).date()', 'timezone.utc)).date()'),
     ("Kurstag wird nicht verglichen", 'return kurstag == tag and abs(', 'return abs('),
     ("Schluss wird nicht mit dem letzten Kurs verglichen", 'return kurstag == tag and abs(schluss - meta["regularMarketPrice"]) <= 0.5 * 10 ** -meta["priceHint"] + 1e-9',
@@ -419,7 +451,7 @@ def main() -> int:
                 fehler.append(f"Mutation unbemerkt: {name}")
     for x in fehler:
         print("FEHL", x)
-    print(f"verify_devisen_datum: {'DURCHGEFALLEN' if fehler else 'BESTANDEN'} (47 Parserfälle, Plan, Schreiben, Anwenden, {len(MUTATIONEN)} Mutationen)")
+    print(f"verify_devisen_datum: {'DURCHGEFALLEN' if fehler else 'BESTANDEN'} (52 Parserfälle, Plan, Schreiben, Anwenden, {len(MUTATIONEN)} Mutationen)")
     return 1 if fehler else 0
 
 
