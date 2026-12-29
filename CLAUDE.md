@@ -303,7 +303,10 @@ Bei Fehlern: `docker logs seasonalpha-app --tail 50` · `docker exec -it seasona
 
 ### 🔴 NÄCHSTER SCHRITT — Nach dem Codex-Review vom 28.12.2026 (v66.35)
 Berichte: [Devisen A1–A12](docs/review_prompts/2026-12-28_devisen_code_antwort.md), [Sitzungslücke + Health B1–B8](docs/review_prompts/2026-12-28_sitzungsluecke_health_code_antwort.md), Folgerunden `2026-12-28_luecken_code_r2…r6_antwort.md`.
-**Stand 29.12.2026 abends: Punkt 1 gebaut (v66.36). Nächste Schritte in dieser Reihenfolge:**
+**Stand 29.12.2026, 20:40 UTC — hier geht es am 30.12. weiter:** Punkte 1, 2, 5 erledigt und ausgerollt (Deploys `6e39f81` + `b56bdec` grün, Server/Container auf `b56bdec`, 9 Timer aktiv). Lokales Gate 55/59 (drei brauchen `flock`, `verify_seo_html` scheitert an veralteter lokaler Sitemap).
+**Morgen zuerst:** (a) Nightly 29.12. 21:45 UTC prüfen (`journalctl -u sa-nightly.service` Exit 0, Devisenzeilen 29.12. unverändert plausibel), Health-Mail 30.12. mit „prices: EURUSD=X (Devisen)“; (b) Antwort des Nutzers auf die offene Frage zu Punkt 3 abwarten: „Soll ich für 1b die 37 großen Fälle gegen die EZB-Kurse prüfen und den Reparaturplan ausarbeiten (ohne DB-Write)?“ — bis dahin nichts an der Devisen-Historie schreiben; (c) Punkt 4 (RPC) ausarbeiten; (d) Punkt 6: Nutzer fragt/sieht nach, ob die Mail gekürzt wird.
+**Klein, offen:** Kommentar in `deploy.yml` nennt bei `verify_nightly_phasen_mutation` noch „13/13“ (jetzt 21/21, nicht im Gate).
+Reihenfolge:
 1. [x] **Devisen: laufender Tag fehlte** — Parser (`_laeuft_noch`), Health-Check Devisen, Wächter, Codex 2 Runden (v66.36).
    - [ ] **Nach dem Deploy nachweisen:** Zeile des laufenden Tages in `prices` für alle elf Paare (erster Devisen-Lauf Mi 30.12. 06:17 UTC, Nightly 21:45 UTC); Health-Mail 30.12. mit „prices: EURUSD=X (Devisen)“.
    - [ ] **Sa 02.01.2027 messen:** Yahoo-Rohantwort am Wochenende (Stempel, `close`, `regularMarketTime/-Price` der Freitagskerze) — bisher nicht belegt; Freitagszeile in `prices` darf sich am Wochenende nicht ändern.
