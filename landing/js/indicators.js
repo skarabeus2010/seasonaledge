@@ -166,9 +166,13 @@ SA.indicators = {
    * Bear: niedrige Rendite (< 33. Pz.) ODER hohe Vola (> 75. Pz.)
    * Bull: hohe Rendite (> 60. Pz.) UND moderate Vola (< 70. Pz.)
    * Sideways: Rest.
-   * Achtung: Percentile werden auf der Gesamtserie berechnet (leichter Look-Ahead-Bias,
-   * aber konsistent mit SMA/RSI/etc. — _evalSingleFilter verwendet shift(1) als Schutz).
+   * Perzentile je Tag NUR aus den Werten bis einschließlich dieses Tages (wachsendes Fenster). Bis 2026-12-30
+   * kamen sie aus der gesamten Reihe: ein Tag wurde gegen Renditen und Schwankungen eingeordnet, die erst später
+   * eintraten, und der Filter „ML-Regime“ rechnete Backtests mit Zukunftswissen (das shift(1) in
+   * _evalSingleFilter verschiebt nur den Tag, nicht die Vergleichsmenge). Für den letzten Tag der Reihe ist das
+   * Ergebnis unverändert, sofern sie REGIME_MIN_REFERENZ Vergleichswerte hat; davor gibt es kein Regime (null).
    */
+  REGIME_MIN_REFERENZ: 252,
   calcRegime: function(closes, period) {
     period = period || 20;
     var n = closes.length;
@@ -189,19 +193,20 @@ SA.indicators = {
       retArr[i] = ret;
       volArr[i] = Math.sqrt(dv / drets.length) * Math.sqrt(252);
     }
-    var sRet = retArr.filter(function(v) { return v !== null; }).slice().sort(function(a, b) { return a - b; });
-    var sVol = volArr.filter(function(v) { return v !== null; }).slice().sort(function(a, b) { return a - b; });
-    if (sRet.length === 0) return new Array(n).fill(null);
-    function pr(sorted, val) {
+    // Rang = Anteil der bisherigen Werte, die kleiner sind (der eigene Wert zählt in der Menge mit, wie bisher)
+    function einfuegen(sorted, val) {
       var lo = 0, hi = sorted.length;
       while (lo < hi) { var mid = (lo + hi) >> 1; if (sorted[mid] < val) lo = mid + 1; else hi = mid; }
+      sorted.splice(lo, 0, val);
       return lo / sorted.length;
     }
+    var sRet = [], sVol = [];
     var regimes = new Array(n).fill(null);
     for (var i = period; i < n; i++) {
       if (retArr[i] === null) continue;
-      var rp = pr(sRet, retArr[i]);
-      var vp = pr(sVol, volArr[i]);
+      var rp = einfuegen(sRet, retArr[i]);
+      var vp = einfuegen(sVol, volArr[i]);
+      if (sRet.length < SA.indicators.REGIME_MIN_REFERENZ) continue;
       if (rp > 0.60 && vp < 0.70) regimes[i] = 'Bull';
       else if (rp < 0.33 || vp > 0.75) regimes[i] = 'Bear';
       else regimes[i] = 'Sideways';

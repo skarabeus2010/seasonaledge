@@ -308,6 +308,9 @@ jobs:
         run: node scripts/js/probe_tdom_nenner.js
       - name: Waechter - Tabellen-Sortierung
         run: node scripts/js/probe_sortierer.js
+      # Filter „ML-Regime“: Perzentile nur aus der Vergangenheit (bis 2026-12-30 aus der ganzen Reihe = Zukunftswissen)
+      - name: Waechter - Regime-Filter ohne Zukunftswissen
+        run: node scripts/js/probe_regime_kausal.js
       # True Seasonal auf /jahreszyklus (Plan docs/review_prompts/2026-10-16_true_seasonal_plan_v3.md): Standard wie
       # bisher, gemerkter Modus „true" mit goldener Linie, Rueckblick laedt erst beim Aufklappen, Tickerwechsel und
       # Ladefehler. Die Rechnung selbst prueft der naechste Schritt.
