@@ -120,7 +120,7 @@ def download_data(ticker: str, period: str = "max", interval: str = "1d",
     Signatur identisch zu yahoo_downloader.download_data().
     """
     # 1. Supabase versuchen (nur für period="max" oder "5y"+ sinnvoll)
-    if period in ("max", "5y", "10y", "20y"):
+    if period in ("max", "5y", "10y"):
         db_df = _load_from_supabase(ticker)
         if db_df is not None and len(db_df) > 100:
             return db_df

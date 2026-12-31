@@ -392,12 +392,13 @@ def block_intraday() -> None:
     import scripts.intraday_refresh as ir
     # Jahreswechsel mit Feiertag (1.1. als Füllzeile → 0/0), Lücke (2.1. fehlt), Monatswechsel
     daten = ["2025-12-30", "2025-12-31", "2026-01-01", "2026-01-05", "2026-01-30", "2026-02-02"]
-    ir.download_data = lambda ticker, period="5d": kursframe(daten)
+    ir.download_data = lambda ticker, period="10d": kursframe(daten)
+    ir.schreibbeginn = lambda _letzte: daten[0]      # alle Testtage im Schreibfenster; die erste hat keine Rendite und entfällt
     ir.KALENDER_FEHLER.clear()
     with redirect_stdout(io.StringIO()) as aus:
         ir.refresh_tickers(["SAP.DE"], "test")
-    vergleiche("Intraday Kalendernummern über Lücke/Jahreswechsel", "SAP.DE", Speicher.upsert, set(daten),
-               soll_daten=daten)
+    vergleiche("Intraday Kalendernummern über Lücke/Jahreswechsel", "SAP.DE", Speicher.upsert, set(daten[1:]),
+               soll_daten=daten[1:])
     null = [r for r in Speicher.upsert if r["date"] == "2026-01-01"]
     pruefe("Intraday 0-Werte werden geschrieben", null and (null[0].get("tdom"), null[0].get("tdoy")) == (0, 0),
            f"{null}")

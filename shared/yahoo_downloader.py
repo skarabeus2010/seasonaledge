@@ -21,7 +21,7 @@ _HEADERS = {
 _BASE_URL  = "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
 _BASE_URL2 = "https://query2.finance.yahoo.com/v8/finance/chart/{ticker}"
 
-_VALID_PERIODS   = ["1d","5d","1mo","3mo","6mo","1y","2y","5y","10y","ytd","max"]
+_VALID_PERIODS   = ["1d","5d","10d","1mo","3mo","6mo","1y","2y","5y","10y","ytd","max"]
 _VALID_INTERVALS = ["1d","1wk","1mo"]
 
 # Ticker die lange Historie von Stooq beziehen koennen
@@ -271,13 +271,13 @@ def download_data(
 
     Args:
         ticker   : z.B. "SPY", "^GSPC", "BTC-USD", "EURUSD=X"
-        period   : "1d","5d","1mo","3mo","6mo","1y","2y","5y","10y","ytd","max"
+        period   : "1d","5d","10d","1mo","3mo","6mo","1y","2y","5y","10y","ytd","max"
         interval : "1d","1wk","1mo"
         timeout  : HTTP-Timeout in Sekunden
 
     Returns:
         pd.DataFrame mit DatetimeIndex und Spalten: Open, High, Low, Close, Volume
-        Leerer DataFrame bei Fehler.
+        Leerer DataFrame bei Fehler. ValueError bei unbekanntem Zeitraum.
     """
     if interval not in _VALID_INTERVALS:
         interval = "1d"
@@ -293,7 +293,8 @@ def download_data(
         }
     else:
         if period not in _VALID_PERIODS:
-            period = "max"
+            # Früher still "max": Yahoo antwortet auf range=max mit Monatskerzen, die ein Schreiber als Tage speichert
+            raise ValueError(f"unbekannter Zeitraum {period!r}, erlaubt: {', '.join(_VALID_PERIODS)}")
         params = {"interval": interval, "range": period}
 
     data = _fetch_yahoo(ticker, params, timeout)

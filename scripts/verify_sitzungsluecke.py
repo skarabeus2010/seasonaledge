@@ -477,6 +477,7 @@ sys.modules["shared.supabase_client"] = sb
 
 import shared.yahoo_downloader as yd  # noqa: E402 — der ECHTE Parser und das echte preprocess
 download = {"df": None}
+ECHTER_DOWNLOAD = yd.download_data
 yd.download_data = lambda *a, **k: download["df"].copy()
 yd.clear_cache = lambda: None
 
@@ -488,12 +489,13 @@ def werte():
 print("[Schreiber: fehlende Sitzung]")
 import scripts.intraday_refresh as ir  # noqa: E402
 ir.download_data = yd.download_data
+ir._heute = lambda: date(2026, 12, 28)      # feste Uhr: das Schreibfenster hängt am Lauftag
 BESTAND_STOXX = [("2026-12-22", C["2026-12-22"], 0.001), ("2026-12-23", C["2026-12-23"], 0.011), ("2026-12-24", 6257.1899, LR24)]
 
 
-def intraday(ticker=T):
+def intraday(ticker=T, gruppe="eu"):
     geschrieben.clear()
-    ok, err = ir.refresh_tickers([ticker], "eu")
+    ok, err = ir.refresh_tickers([ticker], gruppe)
     return ok, err, werte()
 
 
@@ -577,6 +579,7 @@ print("[Schreiber: Devisen über den echten Parser (A1)]")
 from verify_devisen_datum import antwort, u  # noqa: E402
 FX = "EURUSD=X"
 fr, mo, di, mi, do = (u(2026, 12, t) for t in (4, 7, 8, 9, 10))
+ir._heute = lambda: date(2026, 12, 10)
 BESTAND_FX = [("2026-12-04", 1.00, 0.0), ("2026-12-07", 1.01, ln(1.01 / 1.00)), ("2026-12-08", 1.03, ln(1.03 / 1.01))]
 SOLL_FX = {"2026-12-07": ln(1.01 / 1.00), "2026-12-08": ln(1.03 / 1.01), "2026-12-09": ln(1.05 / 1.03)}
 for name, kerzen in (("Dienstag ohne Schluss", [(fr, .99), (mo, 1.0), (di, 1.01, None), (mi, 1.03), (do, 1.05)]),
@@ -590,6 +593,168 @@ for name, kerzen in (("Dienstag ohne Schluss", [(fr, .99), (mo, 1.0), (di, 1.01,
         pruefe(f"{name}, Lauf {lauf}: jede Tagesrendite stimmt, Schlüsse 1,01 / 1,03 / 1,05",
                ok == 1 and all(nah(r.get(d), s, 2e-8) for d, s in SOLL_FX.items())
                and [TAB[(FX, d)]["close"] for d in SOLL_FX] == [1.01, 1.03, 1.05])
+
+print("[Stundenlauf: zehn Tage laden, fünf schreiben (2026-12-31)]")
+# Yahoo nach Weihnachten 2026: „5d“ beginnt bei Devisen am 28.12. und ist bei Futures leer, „10d“ reicht weiter zurück.
+# Die Eröffnung vom 29.12. (= Schluss vom 28.12.) hat Yahoo nach dem letzten Nightly von 1,030 auf 1,031 geändert.
+KERZEN_FX = [(u(2026, 12, t), k) for t, k in ((17, 1.00), (18, 1.005), (21, 1.01), (22, 1.012), (23, 1.015), (24, 1.02),
+                                              (28, 1.025), (29, 1.031), (30, 1.04), (31, 1.05))]
+# (Eröffnung, Schluss) verschieden: über den Devisenweg käme als Schluss die Eröffnung des Folgetags heraus
+KERZEN_GC = [(u(2026, 12, t, 5), o, c) for t, o, c in ((21, 90.0, 101.0), (22, 91.0, 104.0), (23, 92.0, 105.0),
+                                                       (24, 93.0, 107.0), (28, 94.0, 106.0), (29, 95.0, 108.0), (30, 96.0, 110.0))]
+SOLL_28 = ln(1.031 / 1.025)     # Schluss 28.12. gegen Schluss 24.12.
+ALT_28 = ln(1.030 / 1.025)
+ir._heute = lambda: date(2026, 12, 31)
+BESTAND_28 = [("2026-12-24", 1.025, ln(1.025 / 1.02)), ("2026-12-28", 1.030, ALT_28)]
+abrufe: list[dict] = []
+
+
+def yahoo(ticker, params, _timeout):
+    abrufe.append(dict(params))
+    futures, kurz = ticker.endswith("=F"), params.get("range") == "5d"
+    if futures and kurz:
+        return {"chart": {"result": [{"meta": {"symbol": ticker}, "indicators": {"quote": [{}]}}]}}
+    if futures:
+        return antwort(KERZEN_GC, art="FUTURE", zone="America/New_York", symbol=ticker)
+    return antwort(KERZEN_FX[-4:] if kurz else KERZEN_FX, symbol=ticker)
+
+
+def stundenlauf(ticker, gruppe):
+    """Der echte refresh_tickers über den echten download_data; nur die HTTP-Antwort ist gestellt."""
+    abrufe.clear()
+    if hasattr(ECHTER_DOWNLOAD, "clear"):
+        ECHTER_DOWNLOAD.clear()
+    alt_dl, alt_f = ir.download_data, yd._fetch_yahoo
+    ir.download_data, yd._fetch_yahoo = ECHTER_DOWNLOAD, yahoo
+    try:
+        return intraday(ticker, gruppe)
+    finally:
+        ir.download_data, yd._fetch_yahoo = alt_dl, alt_f
+
+
+def zeile_28():
+    tabelle(FX, BESTAND_28)
+    ok, err, _ = stundenlauf(FX, "fx")
+    z = TAB[(FX, "2026-12-28")]
+    return ok, err, z["close"], z["log_return"], [a.get("range") for a in abrufe]
+
+
+def gold():
+    tabelle("GC=F", [])
+    ok, err, w = stundenlauf("GC=F", "us")
+    return ok, err, w, [a.get("range") for a in abrufe]
+
+
+ok, err, close, lr, bereich = zeile_28()
+pruefe("Devisen nach Feiertag: geänderter Schluss vom 28.12. bekommt seine neue Rendite",
+       ok == 1 and not err and close == 1.031 and nah(lr, SOLL_28, 2e-8) and bereich == ["10d"])
+ok, err, w, bereich = gold()
+pruefe("Futures: Schluss und Rendite aus der 10-Tage-Antwort, geschrieben ab 28.12.",
+       ok == 1 and not err and bereich == ["10d"] and sorted(w) == ["2026-12-28", "2026-12-29", "2026-12-30"]
+       and TAB[("GC=F", "2026-12-30")]["close"] == 110.0 and nah(w["2026-12-30"], ln(110 / 108), 2e-8)
+       and nah(w["2026-12-28"], ln(106 / 107), 2e-8))
+_z = ir.ZEITRAUM
+ir.ZEITRAUM = "5d"
+try:
+    ok, err, close, lr, bereich = zeile_28()
+    pruefe("Mutation 5d, Devisen: Abruf läuft, der geänderte Schluss vom 28.12. bleibt aber liegen",
+           ok == 1 and not err and close == 1.030 and nah(lr, ALT_28) and bereich == ["5d"])
+    ok, err, w, bereich = gold()
+    pruefe("Mutation 5d, Futures: leere Antwort, nichts geschrieben",
+           ok == 0 and err == ["GC=F"] and not w and bereich == ["5d"])
+finally:
+    ir.ZEITRAUM = _z
+
+# Schreibfenster an einer Aktie: Yahoo hat den Schluss vom 21.12. (alt 102) auf 103 geändert, der 22.12. fehlt im Download.
+SPY_NEU = {"2026-12-18": 100.0, "2026-12-21": 103.0, "2026-12-23": 105.0, "2026-12-24": 106.0, "2026-12-28": 107.0,
+           "2026-12-29": 108.0, "2026-12-30": 109.0}
+SPY_ALT = [("2026-12-18", 100.0, 0.001), ("2026-12-21", 102.0, ln(1.02)), ("2026-12-22", 104.0, None),
+           ("2026-12-23", 105.0, ln(105 / 104)), ("2026-12-24", 106.0, ln(106 / 105))]
+
+
+def spy(bestand, kurse):
+    """(ok, Fehler, geschriebene Tage, Grund „gespeicherte Rendite unbekannt“ im Log)"""
+    tabelle("SPY", bestand)
+    download["df"] = rahmen(kurse)
+    log = io.StringIO()
+    with contextlib.redirect_stdout(log):
+        ok, err, w = intraday("SPY", "us")
+    return ok, err, sorted(t[5:] for t in w), "gespeicherte Rendite unbekannt" in log.getvalue()
+
+
+def altbestand():
+    """Zeilen vor dem Schreibfenster bleiben, eine NULL-Rendite dort blockiert den Ticker nicht."""
+    raus = spy(SPY_ALT, SPY_NEU)
+    return raus + (TAB[("SPY", "2026-12-21")]["close"], TAB[("SPY", "2026-12-28")].get("log_return") if raus[0] else None)
+
+
+def kurze_antwort():
+    """Yahoo liefert erst ab 28.12.: dessen Schluss bleibt, weil seine Rendite nicht berechenbar ist."""
+    raus = spy([("2026-12-24", 106.0, 0.01), ("2026-12-28", 106.5, 0.004)], {t: k for t, k in SPY_NEU.items() if t >= "2026-12-28"})
+    z = TAB[("SPY", "2026-12-28")]
+    return raus + (z["close"], z["log_return"])
+
+
+def luecke_im_fenster():
+    """28.12. fehlt im Download und trägt in der DB keine Rendite: der 29.12. ist unbestimmt, nichts wird geschrieben."""
+    return spy([("2026-12-24", 106.0, 0.01), ("2026-12-28", 107.0, None)], {t: k for t, k in SPY_NEU.items() if t != "2026-12-28"})
+
+
+def eine_zeile():
+    return spy([("2026-12-30", 108.5, 0.004)], {"2026-12-30": 109.0})
+
+
+def alter_download():
+    """Jüngste Kerze 23.12., Lauf am 31.12.: alles liegt vor der Grenze am Lauftag (25.12.)."""
+    return spy([("2026-12-18", 100.0, 0.001)], {t: k for t, k in SPY_NEU.items() if t <= "2026-12-23"})
+
+
+NEU3, R28 = ["12-28", "12-29", "12-30"], round(ln(107 / 106), 8)
+ROT = (0, ["SPY"], [], False)
+pruefe("Altbestand vor dem Schreibfenster unberührt, alte NULL-Lücke blockiert nicht", altbestand() == (1, [], NEU3, False, 102.0, R28))
+pruefe("kurze Antwort: Zeile ohne Vortag wird nicht überschrieben", kurze_antwort() == (1, [], NEU3[1:], False, 106.5, 0.004))
+pruefe("NULL-Lücke im Schreibfenster: Ticker rot, nichts geschrieben", luecke_im_fenster() == (0, ["SPY"], [], True))
+pruefe("nur eine Kerze: Ticker rot, nichts geschrieben", eine_zeile() == ROT)
+pruefe("veralteter Download: Ticker rot, nichts vor dem Nightly-Fenster geschrieben", alter_download() == ROT)
+pruefe("Lauf nach dem Nightly (31.12., Kerze vom 29.12.): Beginn 25.12. = Fenster des nächsten Nightly am 1.1.",
+       ir.schreibbeginn(date(2026, 12, 29)) == "2026-12-25" == (date(2027, 1, 1) - timedelta(days=7)).isoformat()
+       and ir.schreibbeginn(date(2026, 12, 31)) == "2026-12-26")
+NR_TEXT = (WURZEL / "scripts" / "nightly_refresh.py").read_text(encoding="utf-8")
+pruefe("Nightly schreibt dieselben sieben Tage, auf die der Stundenlauf begrenzt ist",
+       ir.NIGHTLY_TAGE == 7 and NR_TEXT.count("_cutoff = (date.today() - __import__('datetime').timedelta(days=7))") == 1)
+IR_ECHT, IR_QUELLE = ir, (WURZEL / "scripts" / "intraday_refresh.py").read_text(encoding="utf-8")
+# Je Mutation das erwartete Fehlerbild: eine abgefangene Ausnahme gilt nicht als erkannt.
+for name, alt, neu, fall, bild in (
+        ("Schreibfenster entfernt", '(df.index.strftime("%Y-%m-%d") >= _start) & df["log_return"]', 'df["log_return"]', altbestand,
+         (1, [], ["12-21", "12-23", "12-24"] + NEU3, False, 103.0, R28)),
+        ("Lückenprüfung ohne Fenster", "bereinige(ticker, df, relevant=lambda _t: _t >= _start)", "bereinige(ticker, df)", altbestand,
+         (0, ["SPY"], [], True, 102.0, None)),
+        ("Zeile ohne Rendite wird geschrieben", ' & df["log_return"].notna()]', "]", kurze_antwort, (1, [], NEU3, False, 107.0, 0.004)),
+        ("Lückenprüfung prüft nichts", "relevant=lambda _t: _t >= _start)", "relevant=lambda _t: False)", luecke_im_fenster,
+         (1, [], NEU3[1:], False)),
+        ("leeres Schreibfenster gilt als Erfolg", "            if df.empty:\n", "            if False:\n", eine_zeile, (1, [], [], False)),
+        ("Grenze am Lauftag entfernt", ", _heute() - timedelta(days=NIGHTLY_TAGE - 1))", ", juengste - timedelta(days=SCHREIB_TAGE))",
+         alter_download, (1, [], ["12-21", "12-23"], False))):
+    if IR_QUELLE.count(alt) != 1:
+        pruefe(f"Mutation {name}: Anker {IR_QUELLE.count(alt)}× gefunden", False)
+        continue
+    ir = types.ModuleType("ir_probe")
+    ir.__file__ = IR_ECHT.__file__
+    exec(compile(IR_QUELLE.replace(alt, neu), "intraday_refresh.py", "exec"), ir.__dict__)
+    ir.download_data, ir._heute = yd.download_data, IR_ECHT._heute
+    ist = fall()
+    pruefe(f"Mutation zeigt ihr Fehlerbild: {name}" + ("" if ist == bild else f" — {ist}"), ist == bild)
+ir = IR_ECHT
+abrufe.clear()
+_alt_f, yd._fetch_yahoo = yd._fetch_yahoo, yahoo
+try:
+    ECHTER_DOWNLOAD("SPY", period="11d")
+    _meldung = "keine"
+except ValueError as e:
+    _meldung = str(e)
+finally:
+    yd._fetch_yahoo = _alt_f
+pruefe(f"unbekannter Zeitraum: Fehler statt „max“, kein Abruf ({_meldung[:40]})", "11d" in _meldung and not abrufe)
 
 print("[Nachtrag: Nightly Phase C + D gegen die Tabelle (B1, R2-1, R2-2)]")
 
@@ -1063,6 +1228,7 @@ pruefe("der Devisen-Status geht in den Gesamtstatus ein (downgrade direkt nach d
                        '    downgrade(status)\n') == 1)
 
 print("[Mutation]")
+ir._heute = lambda: date(2026, 12, 28)
 echt = sl.bereinige
 sl.bereinige = lambda *a, **k: {}
 try:

@@ -13,7 +13,7 @@ Ausgabe-Blöcke:
 
 Usage:
     py -3.14 scripts/ml/regime_clustering.py
-    py -3.14 scripts/ml/regime_clustering.py --ticker QQQ --period 15y
+    py -3.14 scripts/ml/regime_clustering.py --ticker QQQ --period 10y
     py -3.14 scripts/ml/regime_clustering.py --months 4,11,12
 """
 from __future__ import annotations
@@ -367,8 +367,7 @@ def main() -> None:
     )
     parser.add_argument("--ticker",  default="SPY",    help="Ticker (default: SPY)")
     parser.add_argument("--period",  default="max",
-                        help="Zeitraum (default: max — 'max' liefert volle tägliche Yahoo-Geschichte; "
-                             "'20y' etc. gibt ggf. nur Monats-Granularität)")
+                        help="Zeitraum (default: max = volle tägliche Yahoo-Geschichte; sonst 1y, 2y, 5y, 10y)")
     parser.add_argument(
         "--months", default="4,11,12",
         help="Saisonale Monate für Backtest, kommagetrennt (default: 4,11,12 = Apr/Nov/Dez)"

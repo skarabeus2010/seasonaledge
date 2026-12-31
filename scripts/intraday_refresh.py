@@ -21,7 +21,7 @@ import sys
 import os
 import pathlib
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 # ── Projekt-Setup ────────────────────────────────────────────────────────────
 
@@ -73,6 +73,28 @@ GROUPS = {
     "crypto": {"tickers": TICKERS_CRYPTO, "open": _hm(0, 0),  "close": _hm(23, 59), "weekdays_only": False},
 }
 
+# Laden und Schreiben sind getrennt (2026-12-31, Codex P1).
+# Geladen werden zehn Tage: auf "5d" antwortete Yahoo bei allen zwölf Futures leer, und nach Feiertagen war die
+# Devisenzeile, deren Schluss sich noch änderte, die erste des Downloads (keine Vorzeile, also keine neue Rendite).
+# Geschrieben werden nur Zeilen der letzten SCHREIB_TAGE Kalendertage vor der jüngsten Kerze UND nur mit Rendite:
+# und nie vor dem 7-Tage-Fenster des Nightly, sonst bliebe ein Fehler dort stehen; eine Zeile ohne
+# Vorzeile bekäme einen neuen Schluss neben der alten Rendite. Fünf Tage reichen über Ostern (Do → Di).
+# Grenze: die älteste geschriebene Rendite rechnet gegen Yahoos Vortagsschluss, nicht gegen den gespeicherten.
+# Weil der Nightly alle diese Zeilen beim nächsten Lauf neu rechnet, kommt durch den Stundenlauf kein bleibender Fehler hinzu.
+ZEITRAUM = "10d"
+SCHREIB_TAGE = 5
+NIGHTLY_TAGE = 7     # wie nightly_refresh.refresh_ticker_data
+
+
+def _heute():
+    return datetime.now(timezone.utc).date()
+
+
+def schreibbeginn(juengste) -> str:
+    """Erster Tag (ISO), den der Lauf schreiben darf. `juengste`: Datum der letzten Kerze."""
+    # Ein Tag weniger als der Nightly: Krypto läuft auch nach ihm, und der nächste Nightly reicht einen Tag weniger zurück.
+    return max(juengste - timedelta(days=SCHREIB_TAGE), _heute() - timedelta(days=NIGHTLY_TAGE - 1)).isoformat()
+
 # ── Logik ────────────────────────────────────────────────────────────────────
 
 
@@ -119,7 +141,7 @@ def refresh_tickers(tickers, group_name, dry_run=False):
 
         try:
             t0 = time.time()
-            df = download_data(ticker, period="5d")
+            df = download_data(ticker, period=ZEITRAUM)
             if df is None or df.empty:
                 # Ein leerer Download ist kein Erfolg — frueher zaehlte er als solcher,
                 # und ein Ausfall der Quelle sah im Monitoring wie ein gruener Lauf aus.
@@ -139,9 +161,16 @@ def refresh_tickers(tickers, group_name, dry_run=False):
             # Eine Sitzung, die Yahoo nicht mehr führt, die aber in `prices` steht, zählte sonst doppelt
             # (^STOXX50E 24.12.2026). Ladefehler → Ticker scheitert, es wird keine falsche Rendite geschrieben.
             from shared.sitzungsluecke import bereinige
-            _ab = bereinige(ticker, df)
+            _start = schreibbeginn(df.index[-1].date())
+            _ab = bereinige(ticker, df, relevant=lambda _t: _t >= _start)
             if _ab:
                 print(f"    [{i:2d}/{len(tickers)}] {ticker} — Sitzung fehlt im Download, Rendite bereinigt: {sorted(_ab)}")
+
+            df = df[(df.index.strftime("%Y-%m-%d") >= _start) & df["log_return"].notna()].copy()
+            if df.empty:
+                errors.append(ticker)
+                print(f"    [{i:2d}/{len(tickers)}] {ticker} — FEHLER: keine aktuelle Zeile mit Vortag im Download")
+                continue
 
             # TDOM/TDOY nach Börsenkalender für GENAU diese Zeilen (P2, Plan v7). Früher: letzte DB-Zeile
             # + Kalenderschritte über die heruntergeladenen Tage — eine Lücke zwischen DB-Stand und Download

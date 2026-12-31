@@ -94,7 +94,8 @@ def block_intraday() -> None:
     import scripts.intraday_refresh as ir
 
     tage = pd.DatetimeIndex([pd.Timestamp("2026-10-06"), pd.Timestamp("2026-10-07"), pd.Timestamp("2026-10-08")])
-    ir.download_data = lambda ticker, period="5d": pd.DataFrame({"Close": [100.0, 101.0, 102.0]}, index=tage)
+    ir.schreibbeginn = lambda _letzte: "2026-10-06"
+    ir.download_data = lambda ticker, period="10d": pd.DataFrame({"Close": [100.0, 101.0, 102.0]}, index=tage)
 
     def lauf(tickers):
         ir.KALENDER_FEHLER.clear()
